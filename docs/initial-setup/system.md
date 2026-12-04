@@ -198,6 +198,10 @@ Trạng thái (2026-12-04): `install-basic.sh --check` chạy đúng trên máy 
 | RustDesk thấy màn đen sau khi người dùng đăng xuất | Tự đăng nhập GDM chỉ chạy lúc khởi động; RustDesk không điều khiển được màn hình đăng nhập GDM trên Wayland | Vào bằng RDP Remote Login (3389) hoặc khởi động lại máy |
 | RustDesk / ZeroTier chập chờn khi bật VPN | Kết nối OpenVPN nhận route mặc định, mọi traffic đi qua VPN | `nmcli connection modify <tên> ipv4.never-default yes` (B4 `openvpn-ket-noi`) |
 | Kiểm tra `dich-vu-user` bằng `systemctl --user list-unit-files --state=enabled` luôn đạt | Unit mặc định của hệ thống (pipewire...) cũng ở trạng thái enabled | Kiểm tra file `~/.config/systemd/user/*.service` |
+| `install-basic.sh` dừng ở bước sudo mà không in tổng kết | `sudo -v` hết giờ chờ khi người dùng không ở terminal | Từ 2026-12-04 in TỔNG KẾT với mục `sudo` = `LỖI` rồi `exit 1`; chạy lại và nhập mật khẩu ngay |
+| Kiểm tra `remote-login` đạt nhưng client vẫn bị từ chối | Chỉ kiểm dịch vụ bật và cổng 3389, không biết đã đặt tài khoản chưa | Thêm: không có "Credentials are not set" trong log của lần chạy hiện tại (`_SYSTEMD_INVOCATION_ID`); chắc chắn nhất `sudo grdctl --system status` |
+| Kiểm tra `claude-cau-hinh` đạt ngay trên máy mới | Claude Desktop tự tạo `~/.claude/settings.json` | Kiểm `~/.claude/CLAUDE.md` (người dùng tự viết) |
+| Cập nhật Remote Shield trong lúc điều khiển máy bằng RustDesk không có hiệu lực | Đang có phiên remote nên `install.sh` không nạp lại extension; shim chỉ nạp khi đăng nhập | Khởi động lại máy (có tự đăng nhập) hoặc vào bằng RDP Remote Login để đăng nhập lại; đừng đăng xuất khi đang dùng RustDesk |
 | Chép `~/.config/rustdesk/` sang máy mới | File chứa ID và khoá của máy cũ: hai máy trùng ID | Không chép; đặt lại mật khẩu, máy chủ trong app (B2) |
 
 ## 15. Memory files & external resources

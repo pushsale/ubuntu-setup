@@ -27,6 +27,11 @@ ARCH=$(dpkg --print-architecture)          # amd64 / arm64
 RESULTS=()                                 # "tên|kết quả|ghi chú"
 FAILED=0
 note() { RESULTS+=("$1|$2|${3:-}"); [ "$2" = "LỖI" ] && FAILED=1; return 0; }
+summary() {
+    printf '\n=== TỔNG KẾT ===\n'
+    { echo "MỤC|KẾT QUẢ|GHI CHÚ"; printf '%s\n' "${RESULTS[@]}"; } | column -t -s'|'
+    printf '=== TỔNG KẾT ===\n'
+}
 step() { echo; echo "== $*"; }
 have_session() { [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gsettings >/dev/null; }
 
@@ -38,7 +43,7 @@ if ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 && getent hosts github.com >/dev/null &&
 else
     echo "Không có Internet hoặc không phân giải được tên miền. Dừng."
     note mang "LỖI" "kiểm tra cáp / Wi-Fi / DNS"
-    printf '\n=== TỔNG KẾT ===\n'; printf '%s\n' "${RESULTS[@]}" | column -t -s'|'; printf '=== TỔNG KẾT ===\n'
+    summary
     exit 1
 fi
 
@@ -59,7 +64,12 @@ fi
 # ---------- sudo một lần ----------
 if [ "$CHECK_ONLY" = 0 ]; then
     step "Xin quyền sudo (nhập mật khẩu đăng nhập Ubuntu, gõ không hiện ký tự)"
-    sudo -v || { echo "Không có quyền sudo. Dừng."; exit 1; }
+    if ! sudo -v; then
+        echo "Không có quyền sudo (nhập sai mật khẩu, hết giờ chờ nhập, hoặc user không có quyền sudo). Dừng, chưa cài gì."
+        note sudo "LỖI" "chạy lại script và nhập mật khẩu ngay khi được hỏi"
+        summary
+        exit 1
+    fi
     ( while kill -0 $$ 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
 fi
 
@@ -225,9 +235,7 @@ else
 fi
 
 # ---------- tổng kết ----------
-printf '\n=== TỔNG KẾT ===\n'
-{ echo "MỤC|KẾT QUẢ|GHI CHÚ"; printf '%s\n' "${RESULTS[@]}"; } | column -t -s'|'
-printf '=== TỔNG KẾT ===\n'
+summary
 echo "Còn lại (Claude xử lý theo initial-setup/packages.md): driver NVIDIA nếu cần, Remote Shield + Desktop Sharing + Remote Control, Remote Login, tự đăng nhập, ZeroTier join mạng, SSH, OpenVPN, font Windows, LibreOffice, Node.js / .NET, chuyển dữ liệu từ máy cũ."
 echo "Log: $LOG"
 [ "$CHECK_ONLY" = 1 ] || echo "Đăng xuất rồi đăng nhập lại để bộ gõ tiếng Việt và System HUD hoạt động đầy đủ."
