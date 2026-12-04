@@ -5,7 +5,8 @@
 #   ./install-basic.sh           kiểm tra và cài
 #   ./install-basic.sh --check   chỉ kiểm tra, không cài gì, không cần sudo
 #
-# Những thứ phức tạp (driver NVIDIA, Remote Shield, Remote Login, LibreOffice khi cần) KHÔNG nằm ở đây:
+# Những thứ phức tạp (driver NVIDIA, Remote Shield, Remote Login, tự đăng nhập, ZeroTier join mạng, SSH,
+# OpenVPN, font Windows, Node.js / .NET, chuyển dữ liệu từ máy cũ) KHÔNG nằm ở đây:
 # Claude xử lý theo initial-setup/packages.md.
 # Log: ~/.cache/initial-setup/install-basic.log. Kết thúc in bảng tổng kết giữa hai dòng "=== TỔNG KẾT ===".
 set -uo pipefail
@@ -99,9 +100,27 @@ if [ "$CHECK_ONLY" = 0 ]; then
     if ! apt_has ibus-bamboo && ! grep -rqs "bamboo-engine/ibus-bamboo" /etc/apt/sources.list.d/; then
         sudo add-apt-repository -y ppa:bamboo-engine/ibus-bamboo || note ppa-ibus-bamboo "LỖI" "không thêm được PPA"
     fi
+    # Kho apt chính thức của ZeroTier (nguồn đã duyệt: download.zerotier.com), khoá kiểm đúng fingerprint
+    ZT_FPR=74A5E9C458E1A431F1DA57A71657198823E52A61
+    ZT_LIST=/etc/apt/sources.list.d/zerotier.list
+    if ! apt_has zerotier-one && [ ! -f "$ZT_LIST" ]; then
+        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+        zt_key=$(mktemp)
+        if curl -fsSL --max-time 30 -o "$zt_key" 'https://download.zerotier.com/contact%40zerotier.com.gpg' && \
+           gpg --show-keys --with-colons "$zt_key" 2>/dev/null | grep -q "^fpr:::::::::$ZT_FPR:" && \
+           curl -fsS --max-time 20 -o /dev/null "https://download.zerotier.com/debian/$codename/dists/$codename/Release"; then
+            sudo install -d -m 0755 /etc/apt/keyrings && \
+            gpg --dearmor < "$zt_key" | sudo tee /etc/apt/keyrings/zerotier.gpg >/dev/null && \
+            echo "deb [signed-by=/etc/apt/keyrings/zerotier.gpg] https://download.zerotier.com/debian/$codename $codename main" | \
+                sudo tee "$ZT_LIST" >/dev/null || note kho-zerotier "LỖI" "không ghi được kho apt"
+        else
+            note kho-zerotier "LỖI" "không tải được khoá, khoá sai fingerprint, hoặc ZeroTier chưa có bản cho '$codename'"
+        fi
+        rm -f "$zt_key"
+    fi
     sudo apt-get update || echo "Cảnh báo: apt-get update có lỗi (xem log phía trên)."
 fi
-APT_PKGS=(git gcc gnome-remote-desktop remmina remmina-plugin-rdp ibus-bamboo)
+APT_PKGS=(git gcc gnome-remote-desktop remmina remmina-plugin-rdp ibus-bamboo wl-clipboard zerotier-one)
 for p in "${APT_PKGS[@]}"; do
     if apt_has "$p"; then note "$p" "ĐÃ CÓ"
     elif [ "$CHECK_ONLY" = 1 ]; then note "$p" "CHƯA CÓ"
@@ -148,6 +167,25 @@ else
     else note rustdesk "LỖI"; fi
 fi
 
+step "VS Code"
+if apt_has code; then note vscode "ĐÃ CÓ" "$(dpkg-query -W -f='${Version}' code)"
+elif [ "$CHECK_ONLY" = 1 ]; then note vscode "CHƯA CÓ"
+else
+    case "$ARCH" in amd64) VA=linux-deb-x64 ;; arm64) VA=linux-deb-arm64 ;; *) VA="" ;; esac
+    # Gói .deb tự thêm kho apt của Microsoft để cập nhật; trả lời trước câu hỏi debconf cho chắc
+    echo "code code/add-microsoft-repo boolean true" | sudo debconf-set-selections
+    if [ -z "$VA" ]; then note vscode "BỎ QUA" "không có bản cho $ARCH"
+    elif curl -fL --max-time 300 -o "$TMP/code.deb" "https://code.visualstudio.com/sha/download?build=stable&os=$VA" && \
+         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$TMP/code.deb"; then note vscode "ĐÃ CÀI"
+    else note vscode "LỖI"; fi
+fi
+if ! command -v code >/dev/null; then
+    [ "$CHECK_ONLY" = 1 ] && note vscode-claude-code "CHƯA CÓ" || note vscode-claude-code "BỎ QUA" "chưa có VS Code"
+elif code --list-extensions 2>/dev/null | grep -qix anthropic.claude-code; then note vscode-claude-code "ĐÃ CÓ"
+elif [ "$CHECK_ONLY" = 1 ]; then note vscode-claude-code "CHƯA CÓ"
+elif code --install-extension anthropic.claude-code >/dev/null 2>&1; then note vscode-claude-code "ĐÃ CÀI"
+else note vscode-claude-code "LỖI" "code --install-extension thất bại"; fi
+
 # ---------- 7. snap ----------
 step "Gói snap"
 for spec in "onlyoffice-desktopeditors" "notepadnext --classic" "dbeaver-ce --classic"; do
@@ -159,11 +197,38 @@ for spec in "onlyoffice-desktopeditors" "notepadnext --classic" "dbeaver-ce --cl
     else note "$name" "LỖI" "snap install thất bại"; fi
 done
 
+# ---------- 8. công cụ trong repo (chạy bằng user, không cần sudo) ----------
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+SHELL_MAJOR=$(gnome-shell --version 2>/dev/null | grep -oE '[0-9]+' | head -1)
+
+step "System HUD"
+HUD_UUID=system-hud@ubuntu-assistant
+if [ -f "$HOME/.local/share/gnome-shell/extensions/$HUD_UUID/metadata.json" ] && \
+   have_session && gsettings get org.gnome.shell enabled-extensions | grep -q "$HUD_UUID"; then
+    note system-hud "ĐÃ CÓ"
+elif ! have_session; then note system-hud "BỎ QUA" "không có phiên desktop"
+elif ! grep -q "\"${SHELL_MAJOR:-x}\"" "$REPO/system-hud/$HUD_UUID/metadata.json"; then
+    note system-hud "BỎ QUA" "chỉ hỗ trợ GNOME $(python3 -c "import json,sys;print(','.join(json.load(open(sys.argv[1]))['shell-version']))" "$REPO/system-hud/$HUD_UUID/metadata.json"), máy là GNOME ${SHELL_MAJOR:-?}"
+elif [ "$CHECK_ONLY" = 1 ]; then note system-hud "CHƯA CÓ"
+elif "$REPO/system-hud/install.sh"; then note system-hud "ĐÃ CÀI" "hiện sau khi đăng nhập lại; cấu hình: system-hud/hud-config.sh"
+else note system-hud "LỖI"; fi
+
+step "Quick Shot (phím Print)"
+if [ -f "$HOME/.local/share/quick-shot/quick-shot.js" ]; then note quick-shot "ĐÃ CÓ"
+elif ! have_session; then note quick-shot "BỎ QUA" "không có phiên desktop"
+elif [ "$CHECK_ONLY" = 1 ]; then note quick-shot "CHƯA CÓ"
+elif ! command -v wl-copy >/dev/null; then note quick-shot "LỖI" "chưa cài được wl-clipboard"
+else
+    old=$(gsettings get org.gnome.shell.keybindings show-screenshot-ui)
+    if "$REPO/quick-shot/install.sh"; then note quick-shot "ĐÃ CÀI" "Print = Quick Shot, Ctrl+Print = chụp gốc GNOME; cũ: show-screenshot-ui=$old"
+    else note quick-shot "LỖI"; fi
+fi
+
 # ---------- tổng kết ----------
 printf '\n=== TỔNG KẾT ===\n'
 { echo "MỤC|KẾT QUẢ|GHI CHÚ"; printf '%s\n' "${RESULTS[@]}"; } | column -t -s'|'
 printf '=== TỔNG KẾT ===\n'
-echo "Còn lại (Claude xử lý theo initial-setup/packages.md): driver NVIDIA nếu cần, Remote Shield + Desktop Sharing + Remote Control, Remote Login, LibreOffice nếu cần."
+echo "Còn lại (Claude xử lý theo initial-setup/packages.md): driver NVIDIA nếu cần, Remote Shield + Desktop Sharing + Remote Control, Remote Login, tự đăng nhập, ZeroTier join mạng, SSH, OpenVPN, font Windows, LibreOffice, Node.js / .NET, chuyển dữ liệu từ máy cũ."
 echo "Log: $LOG"
-[ "$CHECK_ONLY" = 1 ] || echo "Đăng xuất rồi đăng nhập lại để bộ gõ tiếng Việt hoạt động đầy đủ."
+[ "$CHECK_ONLY" = 1 ] || echo "Đăng xuất rồi đăng nhập lại để bộ gõ tiếng Việt và System HUD hoạt động đầy đủ."
 exit "$FAILED"

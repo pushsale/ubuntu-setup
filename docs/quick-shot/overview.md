@@ -71,7 +71,7 @@ Một file chương trình khoảng 520 dòng, một script cài. Chạy trên m
 ## Roadmap (tạm dự kiến)
 
 - Thêm công cụ nếu cần: bút tự do, làm mờ vùng, đánh số.
-- Cân nhắc đưa vào danh sách cài của `initial-setup`.
+- Đã đưa vào Phần A của `initial-setup` (2026-12-04, #56): máy mới tự cài cùng các công cụ khác.
 
 ## Tài liệu liên quan
 

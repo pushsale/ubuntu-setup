@@ -10,7 +10,7 @@ Bộ công cụ tự viết để tuỳ biến và vận hành máy Ubuntu 26.04
 | [system-hud/](system-hud/overview.md) | Bảng theo dõi CPU/RAM/GPU/ổ đĩa/mạng/nhiệt độ vẽ trên desktop, dưới mọi cửa sổ (tên cũ: Sci-Fi HUD); bố cục các khối giống bản Windows (mỗi khối một vòng đo); cửa sổ cấu hình mở từ biểu tượng trên thanh trên cùng | đang chạy | 2026-11-18 |
 | [system-hud-windows/](system-hud-windows/overview.md) | Bản Windows của System HUD (C# .NET Framework 4.8, GDI+): theme Orbital, font Noto nhúng sẵn, mỗi khối một vòng tròn (ổ đĩa và mạng hai vòng), cửa sổ trong suốt dưới mọi cửa sổ, tự chạy khi đăng nhập | đang chạy | 2026-11-18 |
 | [quick-shot/](quick-shot/overview.md) | Phím Print: chọn vùng bằng giao diện GNOME rồi vẽ chữ, mũi tên, khung; Copy hoặc Lưu PNG (thay Flameshot) | đang chạy | 2026-11-17 |
-| [initial-setup/](initial-setup/overview.md) | Cài máy Ubuntu mới: script cài một lượt các thứ đơn giản (nhập mật khẩu một lần) + danh sách mục phức tạp để Claude xử lý; người dùng chỉ dán lệnh cài Claude | thiết kế | 2026-11-13 |
+| [initial-setup/](initial-setup/overview.md) | Cài máy Ubuntu mới: script cài một lượt các thứ đơn giản (nhập mật khẩu một lần) + danh sách mục phức tạp để Claude xử lý (remote, mạng, lập trình, chuyển dữ liệu từ máy cũ) + hướng dẫn máy Windows đi cùng; người dùng chỉ dán lệnh cài Claude | đang chạy | 2026-12-04 |
 
 Mỗi thư mục có `overview.md` (cho người không đọc code) và `system.md` (chi tiết kỹ thuật).
 
@@ -19,14 +19,14 @@ Mỗi thư mục có `overview.md` (cho người không đọc code) và `system
 | File | Mục đích |
 |---|---|
 | `remote-shield/review-findings.md` | Kết quả review code Remote Shield (#29): 12 vấn đề, mức độ, đề xuất sửa; chờ bàn |
-| `initial-setup/README.md`, `initial-setup/CLAUDE.md`, `initial-setup/packages.md`, `initial-setup/install-basic.sh` (trong mã nguồn) | Trang chuyển tiếp cho Claude / người dùng, quy trình cho Claude, danh sách (Phần A tự động, Phần B Claude xử lý), script cài một lượt |
+| `initial-setup/README.md`, `initial-setup/CLAUDE.md`, `initial-setup/packages.md`, `initial-setup/install-basic.sh`, `initial-setup/windows.md` (trong mã nguồn) | Trang chuyển tiếp cho Claude / người dùng, quy trình cho Claude, danh sách (Phần A tự động, Phần B Claude xử lý, Phần C máy Windows), script cài một lượt, hướng dẫn máy Windows (chế độ remote, winget) |
 | `README.md` (gốc repo, không nằm ở `docs/`) | Chỉ hướng dẫn cài Claude Desktop rồi đưa Claude link `initial-setup/README.md`; sửa khối lệnh cài Claude thì cập nhật cùng lúc |
 | `remote-shield/README.md`, `system-hud/README.md`, `system-hud-windows/README.md`, `quick-shot/README.md` (trong mã nguồn) | Hướng dẫn cài / dùng / gỡ từng công cụ cho người ngoài (repo public); sửa cách cài thì cập nhật cùng lúc |
 | `remote-shield/packaging/README.txt` (trong mã nguồn, không nằm ở `docs/`) | Hướng dẫn cài cho người dùng cuối, được chép vào gói `remote-shield-<phiên bản>.tar.gz` |
 
 ## Quan hệ giữa các feature
 
-`initial-setup` cài `remote-shield` bằng `install.sh` của feature đó; không feature nào phụ thuộc ngược lại. `remote-shield` và `system-hud` độc lập, đều là GNOME Shell extension của cùng user và dùng chung kiểu "file khởi động mỏng" (`extension.js` nạp `core.js?v=<thời gian>`) để cập nhật code không cần đăng xuất. Không gọi lẫn nhau. `quick-shot` là ứng dụng GTK độc lập (không phải extension), không phụ thuộc feature nào.
+`initial-setup` cài `remote-shield`, `system-hud`, `quick-shot` bằng `install.sh` của từng feature, và trỏ tới `system-hud-windows` trong `windows.md`; không feature nào phụ thuộc ngược lại. `remote-shield` và `system-hud` độc lập, đều là GNOME Shell extension của cùng user và dùng chung kiểu "file khởi động mỏng" (`extension.js` nạp `core.js?v=<thời gian>`) để cập nhật code không cần đăng xuất. Không gọi lẫn nhau. `quick-shot` là ứng dụng GTK độc lập (không phải extension), không phụ thuộc feature nào.
 
 `system-hud-windows` là bản port của `system-hud` sang Windows: không dùng chung code (JavaScript/Cairo so với C#/GDI+) nhưng giữ cùng theme (màu, font, thang màu nhiệt) và khoá cấu hình; từ 2026-11-18 hai bản cùng bố cục từng khối (vòng tròn cho mọi khối). Đổi giao diện hoặc mặc định cấu hình ở một bản thì cân nhắc sửa bản kia trong cùng commit — bảng ánh xạ file và các khác biệt cố ý nằm trong [system-hud-windows/system.md](system-hud-windows/system.md) (mục "Đồng bộ với bản Ubuntu").
 

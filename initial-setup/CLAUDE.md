@@ -2,10 +2,11 @@
 
 Thư mục này dùng khi chuyển sang một máy Ubuntu mới (hoặc cài lại máy). Người dùng đã tự cài Claude theo [README.md gốc](../README.md), rồi giao việc kiểu "cài đặt máy theo initial-setup". Claude đọc file này rồi làm theo.
 
-Hai phần việc, chi tiết ở [packages.md](packages.md):
+Ba phần việc, chi tiết ở [packages.md](packages.md):
 
 - **Phần A**: [install-basic.sh](install-basic.sh) cài mọi thứ đơn giản trong một lượt, người dùng nhập mật khẩu sudo một lần.
-- **Phần B**: các mục phức tạp Claude làm từng mục.
+- **Phần B**: các mục phức tạp Claude làm từng mục (driver, remote, mạng, lập trình, chuyển dữ liệu từ máy cũ).
+- **Phần C**: máy Windows đi cùng, xem [windows.md](windows.md). Chỉ làm khi người dùng đang ở máy Windows hoặc hỏi tới.
 
 ## Quy trình
 
@@ -19,7 +20,7 @@ Hai phần việc, chi tiết ở [packages.md](packages.md):
    - Mục `CẦN XỬ LÝ`: làm theo cột "Ghi chú" của mục đó trong Phần A.
 5. **Lập kế hoạch Phần B:** chạy lệnh "Kiểm tra" từng mục Phần B, lập bảng mục sẽ làm / đã có / bỏ qua (kèm lý do). Gửi người dùng, chờ đồng ý. Mục có cờ `hỏi trước` hỏi riêng ngay trước khi làm.
 6. **Làm Phần B** theo thứ tự nhóm, trong nhóm theo thứ tự dòng. Sau mỗi mục chạy lại lệnh "Kiểm tra". Mục lỗi: dừng mục đó, ghi lỗi, làm tiếp mục khác không phụ thuộc nó.
-7. **Báo cáo** cuối cùng: bảng mục ↔ kết quả (cả Phần A và B), giá trị thiết lập cũ đã đổi (lấy từ cột "GHI CHÚ" của tổng kết), và các việc người dùng còn phải tự làm (đăng xuất / đăng nhập lại, đăng nhập tài khoản, đặt mật khẩu RustDesk...).
+7. **Báo cáo** cuối cùng: bảng mục ↔ kết quả (cả Phần A và B), giá trị thiết lập cũ đã đổi (lấy từ cột "GHI CHÚ" của tổng kết), và các việc người dùng còn phải tự làm (đăng xuất / đăng nhập lại, đăng nhập tài khoản, đặt mật khẩu RustDesk...). Người dùng có máy Windows để remote sang: nhắc [windows.md](windows.md) và cách kết nối theo bảng "Chế độ remote" trong đó.
 
 ## Quy tắc an toàn
 

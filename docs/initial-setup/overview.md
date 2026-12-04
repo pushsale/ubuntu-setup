@@ -39,6 +39,8 @@ Initial Setup là danh sách công cụ và thiết lập cần có khi chuyển
 | `initial-setup/CLAUDE.md` | Quy trình và quy tắc an toàn cho Claude khi cài | Markdown (Claude Code tự nạp khi làm việc trong thư mục này) |
 | `initial-setup/packages.md` | Phần A: bảng tham khảo những gì script làm; Phần B: mục phức tạp, mỗi mục có cách cài / kiểm tra / yêu cầu / trạng thái | Bảng Markdown |
 | `remote-shield/install.sh` | Mục Remote Shield + Desktop Sharing + Remote Control | Bash |
+| `system-hud/install.sh`, `quick-shot/install.sh` | System HUD và Quick Shot, script gọi trong Phần A | Bash |
+| `initial-setup/windows.md` | Máy Windows đi cùng: chế độ remote (RDP Desktop Sharing / Remote Login / RustDesk) và khi nào dùng, cài RustDesk / ZeroTier / System HUD bản Windows bằng winget | Markdown, PowerShell |
 
 ## Cung cấp gì cho từng đối tượng
 
@@ -55,6 +57,7 @@ Initial Setup là danh sách công cụ và thiết lập cần có khi chuyển
 | 2026-11-13 | Tạo khung: README (khối lệnh cài Claude Desktop từ kho apt chính thức, có kiểm tra khoá ký), CLAUDE.md (quy trình), packages.md |
 | 2026-11-13 | Người dùng chốt danh sách: kiểm tra máy, phím tắt kiểu Windows, gõ tiếng Việt, Chrome, Remote Shield + Desktop Sharing + Remote Control, OnlyOffice / LibreOffice, Remmina, RustDesk, Notepad Next (Notepad++ không có bản Linux), DBeaver |
 | 2026-11-13 | Gom mục đơn giản vào `install-basic.sh` (một lần mật khẩu); `packages.md` chia Phần A / Phần B; README gốc chỉ còn cài Claude Desktop + link `initial-setup/README.md`; bỏ đề xuất System HUD |
+| 2026-12-04 | #56 sau lần chuyển máy thật: Phần A thêm ZeroTier, VS Code, wl-clipboard, System HUD, Quick Shot; Phần B thêm tự đăng nhập, thiết lập RustDesk, font Windows, mạng (ZeroTier, SSH, VPN), lập trình (Node.js, .NET), chuyển dữ liệu từ máy cũ; Phần C `windows.md` cho máy Windows |
 
 ## Tech stack
 
@@ -63,8 +66,10 @@ Initial Setup là danh sách công cụ và thiết lập cần có khi chuyển
 
 ## Quy mô hiện tại
 
-- 4 file trong `initial-setup/`. Phần A (script, 13 dòng): kiểm tra mạng, card màn hình → phím tắt kiểu Windows (Windows + S tìm kiếm; Terminal Ctrl+C copy, Ctrl+V paste, Ctrl+Shift+C dừng lệnh) → git, gcc, gnome-remote-desktop, Remmina → gõ tiếng Việt → Chrome, RustDesk → OnlyOffice, Notepad Next, DBeaver. Phần B (Claude): kiểm tra Claude, driver NVIDIA (hỏi trước), Remote Shield + Desktop Sharing + Remote Control, Remote Login (hỏi trước), LibreOffice (hỏi trước).
-- Chưa chạy thử trên máy mới.
+- 5 file trong `initial-setup/`. Phần A (script): kiểm tra mạng, card màn hình → phím tắt kiểu Windows (Windows + S tìm kiếm; Terminal Ctrl+C copy, Ctrl+V paste, Ctrl+Shift+C dừng lệnh) → git, gcc, gnome-remote-desktop, Remmina, wl-clipboard, ZeroTier → gõ tiếng Việt → Chrome, RustDesk, VS Code + extension Claude Code → OnlyOffice, Notepad Next, DBeaver → System HUD, Quick Shot.
+- Phần B (Claude, đa số hỏi trước): B0 Claude, B1 driver NVIDIA, B2 Remote (Remote Shield + Desktop Sharing, Remote Login, thiết lập RustDesk, tự đăng nhập), B3 văn phòng (LibreOffice, font Windows), B4 mạng (ZeroTier join, SSH, OpenVPN), B5 lập trình (Node.js 22, .NET 10), B6 chuyển dữ liệu từ máy cũ (thư mục làm việc, SSH / git, Claude, kết nối đã lưu, dịch vụ user).
+- Phần C: `windows.md` cho máy Windows đi cùng (RDP, RustDesk, ZeroTier, System HUD bản Windows) và bảng chọn chế độ remote.
+- Đã chạy thật trên một máy mới (Ubuntu 26.04.1, card NVIDIA) ngày 2026-12-04: Phần A, Remote Shield, System HUD; các mục B4–B6 mới viết theo máy cũ, chưa chạy trên máy mới.
 
 ## Đặc điểm nổi bật
 
@@ -80,8 +85,8 @@ Initial Setup là danh sách công cụ và thiết lập cần có khi chuyển
 
 ## Roadmap (tạm dự kiến)
 
-- Chạy thử trên một máy mới (hoặc máy ảo), sửa danh sách theo thực tế.
-- Cân nhắc thêm phần sao lưu / chuyển cấu hình cá nhân (dotfiles, cài đặt app) nếu cần.
+- Chạy hết Phần B4–B6 trên máy mới, sửa lệnh theo thực tế.
+- Phần C mới là hướng dẫn; chưa chạy thử trên máy Windows bằng Claude.
 
 ## Tài liệu liên quan
 
