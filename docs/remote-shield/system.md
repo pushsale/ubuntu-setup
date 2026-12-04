@@ -6,7 +6,7 @@
 
 Remote Shield gồm 2 phần chạy trong cùng tiến trình `gnome-shell` của user:
 
-- **Extension** `remote-shield@ubuntu-assistant` (GJS). Nghe phiên remote từ Mutter, ra lệnh che, chặn input thật, dồn cửa sổ, khoá máy khi ngắt và kiểm tra an toàn.
+- **Extension** `remote-shield@ubuntu-assistant` (GJS). Nghe phiên remote từ Mutter (RDP của gnome-remote-desktop, hoặc RustDesk), ra lệnh che, chặn input thật, dồn cửa sổ, khoá máy khi ngắt và kiểm tra an toàn.
 - **shield-shim.so** (C, LD_PRELOAD). Thay hàm `drmModeAtomicCommit` của libdrm: khi có cờ che, đổi `FB_ID` của mọi plane thành framebuffer màn che do shim tự tạo (ảnh giống màn khóa do extension vẽ), rồi mới gửi xuống driver.
 
 Hai phần nói chuyện qua file trong `$XDG_RUNTIME_DIR/remote-shield/`, không dùng D-Bus.
@@ -19,6 +19,7 @@ Môi trường đã kiểm chứng:
 | Shell | GNOME Shell 50.1, Mutter 18 (libmutter-18), Wayland |
 | libdrm | 2.4.131 |
 | RDP | gnome-remote-desktop 50.2 |
+| RustDesk | 1.5.3 (gói .deb, service `rustdesk.service` chạy bằng root), server riêng trong mạng nội bộ |
 | GPU | NVIDIA GTX 1660, driver 595, nvidia-drm. KMS nằm ở `/dev/dri/card1`; `card0` là i915 không có output |
 | Màn hình | DP-2 (Dell U2422H, chính, x=1920) và HDMI-3 (Dell P2419H, x=0) |
 
@@ -41,9 +42,13 @@ shieldctl test 10                    # che màn hình thật 10 giây rồi tr�
 RDP client ──► gnome-remote-desktop (user daemon, cổng 3389/3390)
                  │ D-Bus org.gnome.Mutter.RemoteDesktop + ScreenCast
                  ▼
-gnome-shell ─ MetaRemoteAccessController ── 'new-handle' ──► ShieldCore._onNewHandle
-   │                                                            │ _isRemote? ─ không ─► bỏ qua (họp trực tuyến)
-   │                                                            ▼
+RustDesk ────► rustdesk --server (user) ── portal ScreenCast ──┐   (bàn phím, chuột: thiết bị uinput qua libinput)
+                 ▼                                              ▼
+gnome-shell ─ MetaRemoteAccessController ── 'new-handle' ──► ShieldCore._onNewHandle ─► _kind(handle)
+   │                                     'rdp' ─────────────────┤
+   │                                     'screencast' ─► _awaitRustDesk: có `rustdesk --cm` trong 3 s?
+   │                                                            │   không ─► bỏ qua (họp trực tuyến)
+   │                                                            ▼ có (đánh dấu handle RustDesk)
    │                                                        _engage()
    │                          ┌──────────────────────────────┼──────────────────────────┐
    │                          ▼                              ▼                          ▼
@@ -64,15 +69,17 @@ gnome-shell ─ MetaRemoteAccessController ── 'new-handle' ──► ShieldC
    │                                     └ quá verifyMs hoặc lỗi ─► _fail(): stop handle + _disengage(lock)
    │
    └─ luồng input của Mutter ── libinput_get_event() ──► shield-shim (đọc input-block mỗi ≤50 ms)
-         bàn phím / chuột thật                            │ đang chặn: bỏ sự kiện, cú bấm → ghi $RUN/local-press
-         (thiết bị ảo RDP không qua libinput)              ▼
-                                       Gio.FileMonitor ─► _onLocalPress ─► _localTakeover: stop handle + _disengage(lock) + ô mật khẩu
+         bàn phím / chuột thật                            │ thiết bị có tên trong $RUN/remote-devices (RustDesk): cho qua
+         (thiết bị ảo RDP không qua libinput)              │ còn lại, đang chặn: bỏ sự kiện, cú bấm → ghi $RUN/local-press (kèm tổ hợp)
+                                                           ▼
+                                       Gio.FileMonitor ─► _onLocalPress (Ctrl+Alt+Del?) ─► _localTakeover: stop handle + _disengage(lock) + ô mật khẩu
+                                       (phiên RustDesk: _closeRustDesk dừng `rustdesk --server`, `--cm` để đóng kết nối)
 
 Ngắt kết nối: handle 'stopped' ─► _sync ─► _disengage(true):
    xoá input-block → _restoreWindows → khoá máy → sau 800 ms xoá cờ + redraw (màn hình thật hiện màn khoá)
 ```
 
-Vì sao RDP không bị che: gnome-remote-desktop lấy ảnh từ stage của Mutter qua ScreenCast (bộ nhớ đệm GPU riêng), còn shim chỉ đổi framebuffer gửi tới plane KMS. Hai đường này tách nhau sau khi Mutter vẽ xong.
+Vì sao người remote không bị che: gnome-remote-desktop và RustDesk đều lấy ảnh từ stage của Mutter qua ScreenCast (bộ nhớ đệm GPU riêng), còn shim chỉ đổi framebuffer gửi tới plane KMS. Hai đường này tách nhau sau khi Mutter vẽ xong.
 
 ## 3. Luồng chi tiết (tham chiếu code)
 
@@ -83,33 +90,46 @@ Vì sao RDP không bị che: gnome-remote-desktop lấy ảnh từ stage của M
 | Bước | Code |
 |---|---|
 | Nạp core.js kèm `?v=<Date.now()>` (bỏ qua cache ESM); giữ object `_carry` qua các lần tắt/bật | [extension.js:9](../../remote-shield/remote-shield@ubuntu-assistant/extension.js) |
-| Nạp overlay.js cùng mã phiên bản | [core.js:30](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Phiên headless (Remote Login) → không làm gì | [core.js:121](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| enable: đọc config, xoá cờ, vẽ sẵn ảnh màn che (làm mờ hình nền), nghe `new-handle`, theo dõi `local-press`, nhận lại handle từ `_carry` | `enable` [core.js:116](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| disable (cả khi GNOME tắt/bật lại lúc khóa máy): chuyển handle đang chạy vào `_carry` | `disable` [core.js:169](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Nhận diện phiên remote | `_isRemote` [core.js:430](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Theo dõi handle, `stopped` → `_sync` | `_track` [core.js:443](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Kéo rèm | `_engage` [core.js:488](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Chờ xác nhận / theo dõi | `_verify` [core.js:507](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_watch` [core.js:535](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_shimProblem` [core.js:550](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Fail-closed | `_fail` [core.js:563](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Mở rèm (trả input, khoá trước, 800 ms sau mới xoá cờ) | `_disengage` [core.js:575](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Dồn / trả cửa sổ (đặt bằng toạ độ, theo dõi tiếp trong lúc remote) | `_gatherWindows` [core.js:612](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_placeWindow` [core.js:656](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_watchWindows` [core.js:673](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_restoreWindows` [core.js:711](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Cho remote khi màn hình khóa (thay hàm inhibit/uninhibit của controller) | `_allowLockedRemote` [core.js:379](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_restoreLockedRemote` [core.js:409](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Vẽ ảnh màn che cho từng kích thước màn hình, đổi `shield.gen` | `_renderShield` [core.js:257](../../remote-shield/remote-shield@ubuntu-assistant/core.js); đồng hồ chạy: `_scheduleClock` [core.js:295](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Người tại máy bấm → ngắt remote, khóa, hiện ô mật khẩu | `_localTakeover` [core.js:360](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Chặn input thật: tạo + ghi lại `input-block` mỗi 2 s (shim cũ chưa có `input_hook=1` thì dùng bộ lọc Clutter dự phòng) | `_blockInput` [core.js:319](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| shim báo có cú bấm → `_localTakeover` (tắt `localTakeover` thì chỉ Ctrl+Alt+Shift+Backspace) | `_onLocalPress` [core.js:344](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
-| Bộ lọc Clutter dự phòng (chỉ khi shim là bản cũ) | `_filter` [core.js:731](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Nạp overlay.js cùng mã phiên bản | [core.js:32](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Phiên headless (Remote Login) → không làm gì | [core.js:169](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| enable: đọc config, xoá cờ, ghi `remote-devices`, vẽ sẵn ảnh màn che (làm mờ hình nền), nghe `new-handle`, theo dõi `local-press`, nhận lại handle từ `_carry` | `enable` [core.js:164](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| disable (cả khi GNOME tắt/bật lại lúc khóa máy): chuyển handle đang chạy (kèm dấu RustDesk) vào `_carry`, xoá `remote-devices` | `disable` [core.js:219](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Phân loại handle mới: RDP / ScreenCast thường | `_kind` [core.js:529](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_onNewHandle` [core.js:538](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Phiên ScreenCast: chờ tối đa 3 s xem có tiến trình `rustdesk --cm` (đang có kết nối RustDesk) không | `_awaitRustDesk` [core.js:548](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `rustDeskProcs` [core.js:130](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Theo dõi handle (đánh dấu handle của RustDesk), `stopped` → `_sync` | `_track` [core.js:577](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Kéo rèm | `_engage` [core.js:646](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Chờ xác nhận / theo dõi | `_verify` [core.js:665](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_watch` [core.js:693](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_shimProblem` [core.js:708](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Fail-closed | `_fail` [core.js:721](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Dừng phiên remote chủ động; phiên RustDesk thì đóng luôn kết nối (dừng `rustdesk --server` và `--cm` của user) | `_stopRemote` [core.js:601](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_closeRustDesk` [core.js:630](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Ghi danh sách tên thiết bị input của phần mềm remote cho shim (`remote-devices`) | `_writeRemoteDevices` [core.js:512](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Mở rèm (trả input, khoá trước, 800 ms sau mới xoá cờ) | `_disengage` [core.js:733](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Dồn / trả cửa sổ (đặt bằng toạ độ, theo dõi tiếp trong lúc remote) | `_gatherWindows` [core.js:770](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_placeWindow` [core.js:814](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_watchWindows` [core.js:831](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_restoreWindows` [core.js:869](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Cho remote khi màn hình khóa (thay hàm inhibit/uninhibit của controller) | `_allowLockedRemote` [core.js:460](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_restoreLockedRemote` [core.js:490](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Vẽ ảnh màn che cho từng kích thước màn hình, đổi `shield.gen` | `_renderShield` [core.js:315](../../remote-shield/remote-shield@ubuntu-assistant/core.js); đồng hồ chạy: `_scheduleClock` [core.js:362](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Người tại máy lấy lại máy → ngắt remote, khóa, hiện ô mật khẩu | `_localTakeover` [core.js:441](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Cách lấy lại máy đang có hiệu lực (`none` / `any` / `ctrl-alt-del`; shim cũ thì `any`); câu gợi ý trên màn che theo cách đó | `_takeoverMode` [core.js:414](../../remote-shield/remote-shield@ubuntu-assistant/core.js), `_defaultHint` [core.js:353](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Chặn input thật: tạo + ghi lại `input-block` mỗi 2 s (shim cũ chưa có `input_hook=1` thì dùng bộ lọc Clutter dự phòng) | `_blockInput` [core.js:386](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| shim báo có cú bấm → `_localTakeover` khi: tổ hợp 1 (Ctrl+Alt+Shift+Backspace, luôn được), hoặc chế độ `any`, hoặc chế độ `ctrl-alt-del` và tổ hợp 2 | `_onLocalPress` [core.js:423](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
+| Bộ lọc Clutter dự phòng (chỉ khi shim là bản cũ; cho thiết bị RDP không có device node và thiết bị RustDesk theo tên đi qua) | `_filter` [core.js:889](../../remote-shield/remote-shield@ubuntu-assistant/core.js) |
 | Vẽ ảnh giống màn khóa: hình nền zoom → thu 1/8 → Gauss sigma 45/8 → sáng 0.65 → phóng lại; giờ/ngày/gợi ý (Pango/Cairo) | `ShieldPainter` [overlay.js](../../remote-shield/remote-shield@ubuntu-assistant/overlay.js) |
 
-Quy tắc nhận diện (`_isRemote`): handle có GType chứa `RemoteDesktop`, hoặc `disable_animations = true`, hoặc config `matchAllRemote`. Một kết nối RDP sinh 2 handle: `MetaScreenCastSessionHandle` (disable-animations=true) và `MetaRemoteDesktopSessionHandle` (false). Chia sẻ màn hình khi họp trực tuyến không khớp quy tắc nên không bị che.
+Quy tắc nhận diện (`_kind`, `_awaitRustDesk`):
+- **RDP**: handle có GType chứa `RemoteDesktop`, hoặc `disable_animations = true`, hoặc config `matchAllRemote`. Một kết nối RDP sinh 2 handle: `MetaScreenCastSessionHandle` (disable-animations=true) và `MetaRemoteDesktopSessionHandle` (false).
+- **RustDesk** (config `rustdesk`, mặc định bật): trên Wayland, RustDesk lấy hình qua portal ScreenCast, sinh đúng 1 handle `MetaScreenCastSessionHandle` (disable-animations=false), không có handle `RemoteDesktop`. Handle này giống hệt chia sẻ màn hình khi họp trực tuyến, nên chỉ kiểu handle thì không phân biệt được. Remote Shield coi nó là phiên RustDesk khi user đang có tiến trình `rustdesk --cm` (connection manager: RustDesk chạy tiến trình này khi có người kết nối vào, tắt khi hết kết nối). Tiến trình và handle bắt đầu gần như cùng lúc (log 2026-11-18: cùng giây 21:33:14), nên kiểm tra mỗi 250 ms, tối đa 3 s; hết 3 s chưa thấy thì không che. Trong khoảng chờ này màn hình thật chưa được che.
+- Chia sẻ màn hình khi họp trực tuyến (không có `rustdesk --cm`) không khớp quy tắc nào nên không bị che. Ngoại lệ: đang có kết nối RustDesk vào máy mà bắt đầu chia sẻ màn hình thì phiên chia sẻ đó cũng bị tính là RustDesk.
+
+RustDesk điều khiển máy (đã đo trên RustDesk 1.5.3):
+- Bàn phím, chuột của người remote là thiết bị uinput do service RustDesk (root) tạo: `RustDesk UInput Keyboard` và `mouce-library-fake-mouse` (chuột của thư viện mouce mà RustDesk dùng). Thiết bị uinput đi qua libinput như thiết bị thật, nên shim phải nhận ra chúng theo tên (`remote-devices`, xem dưới) để không chặn.
+- Kết nối mạng nằm trong tiến trình `rustdesk --server` chạy bằng user (do service root khởi chạy; `--cm` chỉ là cửa sổ quản lý kết nối). Dừng ScreenCast chỉ làm người remote mất hình, kết nối và thiết bị uinput vẫn còn. Vì vậy `_stopRemote` (người tại máy bấm, fail-closed) gửi SIGTERM cho `--server` và `--cm` của user. Service RustDesk tự chạy lại `--server` sau khoảng 2 giây (đã thử 2026-11-19) để nhận kết nối mới. Tiến trình `rustdesk --service` chạy bằng root, Remote Shield không đụng tới.
 
 Chặn input (#25):
 - Làm ở shim, hook `libinput_get_event`. Mutter đọc bàn phím / chuột / touchpad thật qua libinput trong luồng input riêng; thiết bị ảo của phiên RDP (`ClutterVirtualInputDevice`) không đi qua libinput nên không bị đụng tới.
+- Thiết bị uinput của RustDesk thì đi qua libinput. Sự kiện từ thiết bị có tên nằm trong `remote-devices` (so khớp nguyên tên, `libinput_device_get_name`) luôn được cho qua, không bị chặn, không tính là người tại máy bấm và không ghi vào bitmap phím giữ. Không có file (hoặc file rỗng) thì không cho thiết bị nào qua: an toàn mặc định là chặn. Nhận theo tên chứ không theo "mọi thiết bị ảo", vì có phần mềm chuyển bàn phím thật thành thiết bị uinput (vd. input-remapper): nếu cho mọi thiết bị ảo qua thì người tại máy gõ lọt được.
 - Không dùng được `Clutter.Event.add_filter` của extension: Mutter đăng ký bộ lọc `meta_display_handle_event` (src/core/events.c) trước; nó giao phím / chuột thẳng cho cửa sổ Wayland (`meta_wayland_compositor_handle_event`), cho bộ gõ IBus, cho phím tắt rồi trả `EVENT_STOP`, nên bộ lọc thêm sau chỉ thấy sự kiện rơi vào giao diện shell (hình nền, thanh trên cùng, HUD).
 - Đang chặn: bỏ mọi sự kiện loại 300–899 của libinput (phím, chuột, cuộn, cảm ứng, bút, cử chỉ); con trỏ thật đứng yên. Loại 900 (công tắc gập nắp) và thêm/bớt thiết bị luôn cho qua.
 - Nhả phím / nút chỉ bị bỏ khi lần bấm tương ứng đã bị bỏ (bitmap `down` / `swallowed` theo mã evdev), để Mutter không bao giờ thấy phím kẹt khi bật/tắt chặn giữa lúc đang giữ phím.
-- Mỗi cú bấm (phím, nút chuột, chạm, đầu bút) ghi `local-press` = `"<số lần> <combo>"`, tối đa 5 lần/giây; `combo = 1` khi là Backspace trong lúc đang giữ Ctrl, Alt và Shift.
+- Mỗi cú bấm (phím, nút chuột, chạm, đầu bút) ghi `local-press` = `"<số lần> <combo>"`, tối đa 5 lần/giây (cú bấm là tổ hợp thì luôn ghi). `combo` (`input_combo`): `1` = Backspace trong lúc đang giữ Ctrl, Alt và Shift; `2` = Delete (mã 111) hoặc Del bàn phím số (mã 83, `KEY_KP_DOT`, không phân biệt Num Lock) trong lúc đang giữ Ctrl và Alt (trái hoặc phải); `0` = còn lại. Phím đang giữ tính cả lần bấm đã bị bỏ (`swallowed`).
+- Extension quyết định có lấy lại máy không (`_onLocalPress`): mặc định (`takeoverKeys = 'ctrl-alt-del'`) chỉ `combo = 2`; phím khác, nút chuột, chạm chỉ bị bỏ, không làm gì. `takeoverKeys = 'any'`: mọi cú bấm. `combo = 1` luôn được. Ctrl+Alt+Del từ thiết bị của người remote (RustDesk) đi thẳng vào GNOME như mọi thao tác remote, không tính.
 - File `input-block` phải được extension ghi lại trong 6 s gần nhất; quá hạn (extension chết, JS treo) thì shim tự thôi chặn để không khoá cứng bàn phím.
 
 Extension bị tắt rồi bật lại khi khóa máy: GNOME tắt các extension không có session-mode `unlock-dialog` (System HUD, Ubuntu Dock, DING...) và mỗi lần tắt một extension thì tắt rồi bật lại mọi extension bật sau nó (`extensionSystem.js` `_callExtensionDisable`). Remote Shield gần như luôn bật sau các extension đó nên bị tắt/bật lại mỗi lần khóa, kể cả ngay trong `lock()` do `_disengage` gọi. Xử lý:
@@ -137,21 +157,22 @@ Dồn cửa sổ (#26):
 
 | Bước | Code |
 |---|---|
-| Constructor: bỏ mình khỏi LD_PRELOAD, chỉ chạy khi `comm == gnome-shell`, xoá cờ cũ (`blank`, `input-block`), kill switch, guard | `shim_init` [shield-shim.c:966](../../remote-shield/shim/shield-shim.c) |
-| Destructor: xoá marker (thoát bình thường không tính là sự cố) | `shim_fini` [shield-shim.c:1013](../../remote-shield/shim/shield-shim.c) |
-| Hook giao khung | `drmModeAtomicCommit` [shield-shim.c:647](../../remote-shield/shim/shield-shim.c) |
-| Kiểm tra bố cục `drmModeAtomicReq` lúc chạy | `check_layout` [shield-shim.c:536](../../remote-shield/shim/shield-shim.c) |
-| Đọc cờ, bật/tắt, marker/guard | `update_want` [shield-shim.c:562](../../remote-shield/shim/shield-shim.c) |
-| Ghi trạng thái (nguyên tử: .tmp rồi rename) | `write_status` [shield-shim.c:592](../../remote-shield/shim/shield-shim.c) |
-| Liệt kê plane, thuộc tính FB_ID/CRTC/SRC_*, cursor cap | `load_planes` [shield-shim.c:218](../../remote-shield/shim/shield-shim.c), `get_dev` [shield-shim.c:262](../../remote-shield/shim/shield-shim.c) |
-| Tạo dumb buffer + framebuffer (màn che XRGB8888, giữ map để vẽ lại / trong suốt ARGB8888), cache theo kích thước | `create_fb` [shield-shim.c:374](../../remote-shield/shim/shield-shim.c), `get_fb` [shield-shim.c:425](../../remote-shield/shim/shield-shim.c) |
-| FB cursor trong suốt: đúng kích thước FB cursor gốc, đọc bằng `DRM_IOCTL_MODE_GETFB2` (cache theo fb_id, đóng ngay handle GEM mới); không đọc được thì dùng vùng nguồn, tối đa cursor cap | `fb_size` [shield-shim.c:466](../../remote-shield/shim/shield-shim.c) |
-| Kích thước khung màn che lấy từ SRC_W/SRC_H trong chính request (hoặc giá trị cũ của plane) | `src_extent` [shield-shim.c:498](../../remote-shield/shim/shield-shim.c) |
-| Nội dung khung: `shield-<w>x<h>.png` nếu có, không thì nền trắng + `shield.png` ở giữa (cairo lấy bằng dlsym) | `paint_fb` [shield-shim.c:347](../../remote-shield/shim/shield-shim.c), `blit_png` [shield-shim.c:303](../../remote-shield/shim/shield-shim.c) |
-| `shield.gen` đổi (kiểm tra mỗi 100 ms) → vẽ lại tại chỗ mọi khung màn che | `repaint_all` [shield-shim.c:360](../../remote-shield/shim/shield-shim.c) |
-| Hook đọc input thật: bỏ sự kiện khi đang chặn | `libinput_get_event` [shield-shim.c:905](../../remote-shield/shim/shield-shim.c), `input_drop` [shield-shim.c:859](../../remote-shield/shim/shield-shim.c) |
-| Lấy hàm libinput bằng dlsym; đọc cờ `input-block` (≤50 ms/lần, quá 6 s là cũ); báo cú bấm | `input_init` [shield-shim.c:792](../../remote-shield/shim/shield-shim.c), `input_update` [shield-shim.c:825](../../remote-shield/shim/shield-shim.c), `input_report` [shield-shim.c:841](../../remote-shield/shim/shield-shim.c) |
-| Chương trình tự kiểm tra (`-DSELFTEST`) | `main` [shield-shim.c:1021](../../remote-shield/shim/shield-shim.c) |
+| Constructor: bỏ mình khỏi LD_PRELOAD, chỉ chạy khi `comm == gnome-shell`, xoá cờ cũ (`blank`, `input-block`), kill switch, guard | `shim_init` [shield-shim.c:1050](../../remote-shield/shim/shield-shim.c) |
+| Destructor: xoá marker (thoát bình thường không tính là sự cố) | `shim_fini` [shield-shim.c:1098](../../remote-shield/shim/shield-shim.c) |
+| Hook giao khung | `drmModeAtomicCommit` [shield-shim.c:657](../../remote-shield/shim/shield-shim.c) |
+| Kiểm tra bố cục `drmModeAtomicReq` lúc chạy | `check_layout` [shield-shim.c:542](../../remote-shield/shim/shield-shim.c) |
+| Đọc cờ, bật/tắt, marker/guard | `update_want` [shield-shim.c:568](../../remote-shield/shim/shield-shim.c) |
+| Ghi trạng thái (nguyên tử: .tmp rồi rename) | `write_status` [shield-shim.c:600](../../remote-shield/shim/shield-shim.c) |
+| Liệt kê plane, thuộc tính FB_ID/CRTC/SRC_*, cursor cap | `load_planes` [shield-shim.c:224](../../remote-shield/shim/shield-shim.c), `get_dev` [shield-shim.c:268](../../remote-shield/shim/shield-shim.c) |
+| Tạo dumb buffer + framebuffer (màn che XRGB8888, giữ map để vẽ lại / trong suốt ARGB8888), cache theo kích thước | `create_fb` [shield-shim.c:380](../../remote-shield/shim/shield-shim.c), `get_fb` [shield-shim.c:431](../../remote-shield/shim/shield-shim.c) |
+| FB cursor trong suốt: đúng kích thước FB cursor gốc, đọc bằng `DRM_IOCTL_MODE_GETFB2` (cache theo fb_id, đóng ngay handle GEM mới); không đọc được thì dùng vùng nguồn, tối đa cursor cap | `fb_size` [shield-shim.c:472](../../remote-shield/shim/shield-shim.c) |
+| Kích thước khung màn che lấy từ SRC_W/SRC_H trong chính request (hoặc giá trị cũ của plane) | `src_extent` [shield-shim.c:504](../../remote-shield/shim/shield-shim.c) |
+| Nội dung khung: `shield-<w>x<h>.png` nếu có, không thì nền trắng + `shield.png` ở giữa (cairo lấy bằng dlsym) | `paint_fb` [shield-shim.c:353](../../remote-shield/shim/shield-shim.c), `blit_png` [shield-shim.c:309](../../remote-shield/shim/shield-shim.c) |
+| `shield.gen` đổi (kiểm tra mỗi 100 ms) → vẽ lại tại chỗ mọi khung màn che | `repaint_all` [shield-shim.c:366](../../remote-shield/shim/shield-shim.c) |
+| Hook đọc input thật: bỏ sự kiện khi đang chặn | `libinput_get_event` [shield-shim.c:989](../../remote-shield/shim/shield-shim.c), `input_drop` [shield-shim.c:938](../../remote-shield/shim/shield-shim.c) |
+| Danh sách thiết bị remote: đọc lại `remote-devices` khi mtime đổi (cùng nhịp kiểm tra cờ); so tên thiết bị của từng sự kiện | `remote_reload` [shield-shim.c:845](../../remote-shield/shim/shield-shim.c), `input_from_remote` [shield-shim.c:877](../../remote-shield/shim/shield-shim.c) |
+| Lấy hàm libinput bằng dlsym; đọc cờ `input-block` (≤50 ms/lần, quá 6 s là cũ); báo cú bấm kèm tổ hợp (`input_combo` [shield-shim.c:910](../../remote-shield/shim/shield-shim.c)) | `input_init` [shield-shim.c:805](../../remote-shield/shim/shield-shim.c), `input_update` [shield-shim.c:891](../../remote-shield/shim/shield-shim.c), `input_report` [shield-shim.c:921](../../remote-shield/shim/shield-shim.c) |
+| Chương trình tự kiểm tra (`-DSELFTEST`) | `main` [shield-shim.c:1106](../../remote-shield/shim/shield-shim.c) |
 
 Thuật toán trong hook, với mỗi lần commit:
 1. Đọc cờ (tối đa 1 lần / 100 ms).
@@ -168,7 +189,8 @@ Không có database. Các file trạng thái:
 |---|---|---|
 | `$XDG_RUNTIME_DIR/remote-shield/blank` | extension (`setFlag`), `shieldctl on/off` | Có file = yêu cầu che. Shim xoá khi khởi động |
 | `$XDG_RUNTIME_DIR/remote-shield/input-block` | extension (`_blockInput`), `shieldctl off` xoá | Có file và mtime trong 6 s gần nhất = shim chặn input thật. Extension ghi lại mỗi 2 s. Shim xoá khi khởi động |
-| `$XDG_RUNTIME_DIR/remote-shield/local-press` | shim | `"<số lần bấm> <combo>"`, ghi đè mỗi cú bấm tại máy lúc đang chặn; extension theo dõi bằng `Gio.FileMonitor` (`CHANGES_DONE_HINT`) |
+| `$XDG_RUNTIME_DIR/remote-shield/remote-devices` | extension (`_writeRemoteDevices`) | Tên thiết bị input của phần mềm remote, mỗi dòng một tên (tối đa 16 tên, mỗi tên dưới 128 byte). Shim cho các thiết bị này qua khi đang chặn. Extension ghi lúc bật (từ `remoteInputDevices`, chỉ khi `rustdesk` bật), xoá lúc tắt |
+| `$XDG_RUNTIME_DIR/remote-shield/local-press` | shim | `"<số lần bấm> <combo>"` (combo: 0 = khác, 1 = Ctrl+Alt+Shift+Backspace, 2 = Ctrl+Alt+Del), ghi đè mỗi cú bấm tại máy lúc đang chặn; extension theo dõi bằng `Gio.FileMonitor` (`CHANGES_DONE_HINT`) |
 | `$XDG_RUNTIME_DIR/remote-shield/shim-status` | shim | Dạng `key=value` (xem dưới), ghi lại tối đa 2 giây một lần, ghi ngay khi có chuyển trạng thái |
 | `$XDG_RUNTIME_DIR/remote-shield/shield-<W>x<H>.png` | extension (`_renderShield`) | Ảnh màn che toàn màn, mỗi kích thước màn hình một file; vẽ lại lúc kéo rèm và đầu mỗi phút |
 | `$XDG_RUNTIME_DIR/remote-shield/shield.gen` | extension | Đổi sau mỗi lần vẽ; shim thấy mtime đổi thì vẽ lại khung |
@@ -191,6 +213,8 @@ Các khoá của `shim-status`:
 - `last_error`: lỗi gần nhất.
 - `input_hook`: `1` khi đã gắn vào libinput của gnome-shell (shim từ #25). Extension dựa vào khoá này để chọn chặn ở shim hay bộ lọc Clutter dự phòng.
 - `input_blocking`: shim đang chặn input thật. `input_dropped`, `input_presses`: số sự kiện đã bỏ, số cú bấm đã báo.
+- `input_combo_cad`: `1` khi shim báo được tổ hợp Ctrl+Alt+Del (shim từ 2026-11-19). Không có khoá này thì extension dùng chế độ `any` để người tại máy vẫn lấy lại được máy.
+- `input_remote_names`: số tên đang đọc được từ `remote-devices`; `-1` khi libinput thiếu hàm lấy tên thiết bị (mọi thiết bị đều bị chặn). `input_remote_passed`: số sự kiện từ thiết bị remote đã cho qua trong lúc chặn. Shim bản trước 2026-11-19 không có hai khoá này.
 - Theo sau là các dòng `dev fd=… commits=… swapped=…` và thống kê theo từng plane.
 
 Bố cục nội bộ libdrm mà shim dựa vào:
@@ -209,7 +233,8 @@ Bố cục nội bộ libdrm mà shim dựa vào:
   - Gọi trực tiếp `DRM_IOCTL_MODE_CREATE_DUMB`, `MAP_DUMB`, `ADDFB2`, `GETPLANERESOURCES`, `OBJ_GETPROPERTIES`, `GETPROPERTY`, `GET_CAP`.
   - Header lấy từ uapi của kernel (`linux-libc-dev`), không cần libdrm-dev.
   - Gọi hàm thật bằng `dlsym(RTLD_NEXT, "drmModeAtomicCommit")`.
-- **Shim → libinput**: thay `libinput_get_event` (hàm thật lấy bằng `dlsym(RTLD_NEXT)`); `libinput_event_get_type`, `…_get_keyboard_event`, `…_keyboard_get_key(_state)`, `…_get_pointer_event`, `…_pointer_get_button(_state)`, `libinput_event_destroy` lấy bằng `dlsym(RTLD_DEFAULT)`. Mã loại sự kiện là hằng số ổn định của ABI libinput 1.x.
+- **Shim → libinput**: thay `libinput_get_event` (hàm thật lấy bằng `dlsym(RTLD_NEXT)`); `libinput_event_get_device`, `libinput_device_get_name`, `libinput_event_get_type`, `…_get_keyboard_event`, `…_keyboard_get_key(_state)`, `…_get_pointer_event`, `…_pointer_get_button(_state)`, `libinput_event_destroy` lấy bằng `dlsym(RTLD_DEFAULT)`. Mã loại sự kiện là hằng số ổn định của ABI libinput 1.x.
+- **RustDesk**: Remote Shield không gọi API nào của RustDesk. Chỉ đọc `/proc/<pid>/cmdline` các tiến trình của user để tìm `rustdesk --cm` / `--server`, và gửi SIGTERM bằng lệnh `kill` khi cần đóng kết nối.
 - **RDP**: gnome-remote-desktop, cấu hình bằng `grdctl`.
   - User daemon (Desktop Sharing): `grdctl rdp …`, chứng chỉ ở `~/.local/share/gnome-remote-desktop/certificates/`.
   - System daemon (Remote Login): `sudo grdctl --system rdp …`, chứng chỉ ở `/var/lib/gnome-remote-desktop/`.
@@ -219,20 +244,23 @@ Bố cục nội bộ libdrm mà shim dựa vào:
 ## 6. Cấu hình và tác động khi đổi
 
 File `~/.local/share/gnome-shell/extensions/remote-shield@ubuntu-assistant/config.json`:
-- `install.sh` giữ nguyên file này nếu đã có. Khoá thiếu lấy theo `DEFAULTS` ở [core.js:30](../../remote-shield/remote-shield@ubuntu-assistant/core.js).
+- `install.sh` giữ nguyên file này nếu đã có. Khoá thiếu lấy theo `DEFAULTS` ở [core.js:36](../../remote-shield/remote-shield@ubuntu-assistant/core.js).
 - Đổi xong, tắt rồi bật lại extension (hoặc chạy `./install.sh`) để áp dụng.
 
 | Khoá | Mặc định | Tác động |
 |---|---|---|
 | `blockInput` | true | false: người tại chỗ vẫn gõ / bấm chuột được trong lúc remote (và bấm tại máy không ngắt remote) |
 | `lockOnDisconnect` | true | false: ngắt kết nối là màn hình thật hiện desktop ngay, không khoá |
-| `matchAllRemote` | false | true: che cả khi chia sẻ màn hình trong cuộc họp |
+| `matchAllRemote` | false | true: che cả khi chia sẻ màn hình trong cuộc họp (mọi handle đều tính là RDP, không qua bước kiểm tra RustDesk) |
 | `failClosed` | true | false: không che được thì chỉ thông báo, **vẫn để remote chạy và lộ màn hình** |
 | `verifyMs` | 4000 | Thời gian chờ khung màn che đầu tiên. Quá thời gian thì `_fail` |
 | `gatherWindows` | true | false: không dồn cửa sổ từ màn phụ |
 | `allowWhenLocked` | true | false: GNOME chặn Desktop Sharing khi màn hình khóa; vì Remote Shield khóa máy sau mỗi lần ngắt, sẽ không remote lại được tới khi có người mở khóa tại máy |
-| `localTakeover` | true | false: bấm tại chỗ không làm gì; chỉ Ctrl+Alt+Shift+Backspace ngắt remote |
-| `hint` | `""` | Dòng gợi ý dưới ngày. `""` = đúng câu của màn khóa GNOME ("Click or press a key to unlock", dịch theo locale) để màn che không lộ là đang có remote; chuỗi khác = câu tuỳ chọn; `null` = không có. `message`/`submessage` cũ không còn dùng |
+| `localTakeover` | true | false: người tại máy không lấy lại được máy bằng thao tác thường; chỉ Ctrl+Alt+Shift+Backspace ngắt remote |
+| `takeoverKeys` | `"ctrl-alt-del"` | Cách lấy lại máy khi `localTakeover` bật. `"ctrl-alt-del"`: chỉ tổ hợp Ctrl+Alt+Del; phím khác, chuột, chạm bị bỏ qua (tránh lỡ tay ngắt remote). `"any"`: bấm phím / nút chuột bất kỳ (cách cũ trước 2026-11-19). Đổi xong chạy `./install.sh` (câu gợi ý trên màn che cũng đổi theo) |
+| `rustdesk` | true | false: không nhận ra phiên RustDesk (RustDesk vào máy thì màn hình thật không được che), không ghi `remote-devices` |
+| `remoteInputDevices` | `["RustDesk UInput Keyboard", "mouce-library-fake-mouse"]` | Tên thiết bị input của người remote mà shim cho qua. Bản RustDesk sau này đổi tên thiết bị thì sửa ở đây (xem tên trong `/proc/bus/input/devices`); tên sai thì người remote thấy màn hình nhưng thao tác bị coi là người tại máy bấm, phiên bị ngắt ngay |
+| `hint` | `""` | Dòng gợi ý dưới ngày. `""` = câu theo cách lấy lại máy: `ctrl-alt-del` → "Press Ctrl + Alt + Del to unlock" (ngôn ngữ hệ thống là tiếng Việt: "Nhấn Ctrl + Alt + Del để mở khóa"); `any` → đúng câu của màn khóa GNOME ("Click or press a key to unlock", dịch theo locale). Cả hai đều không lộ là đang có remote; chuỗi khác = câu tuỳ chọn; `null` = không có. `message`/`submessage` cũ không còn dùng |
 
 Thiết lập hệ thống liên quan:
 - `org.gnome.desktop.remote-desktop.rdp screen-share-mode = 'mirror-primary'`: `install.sh` luôn đặt. Đổi sang `extend` thì RDP thành màn hình ảo thứ ba và việc dồn cửa sổ mất ý nghĩa.
@@ -242,11 +270,11 @@ Thiết lập hệ thống liên quan:
 
 - Màn hình thật khi đang che: giống màn khóa GNOME 50 / Yaru (thông số lấy từ `ui/unlockDialog.js` và CSS Yaru):
   - nền là hình nền desktop (zoom) làm mờ Gauss (radius 90 → sigma 45 px), độ sáng 0.65;
-  - cột chữ căn giữa, mép trên ở 1/3 chiều cao: giờ 6.546em (`GnomeDesktop.WallClock`, chữ số đều `tnum`), ngày 1.818em (`%A %B %-d` dịch theo locale), dòng gợi ý 1em cách 2em (mặc định đúng câu của màn khóa, luôn hiện; màn khóa thật hiện sau 4 giây không thao tác);
+  - cột chữ căn giữa, mép trên ở 1/3 chiều cao: giờ 6.546em (`GnomeDesktop.WallClock`, chữ số đều `tnum`), ngày 1.818em (`%A %B %-d` dịch theo locale), dòng gợi ý 1em cách 2em (mặc định "Press Ctrl + Alt + Del to unlock", xem `hint`; luôn hiện);
   - chữ #f2f2f2, font giao diện (Ubuntu Sans), độ đậm thường; 1em = 11pt × text-scaling-factor × scale;
   - đồng hồ vẽ lại đầu mỗi phút; con trỏ chuột trong suốt.
   - Không vẽ: thanh trên cùng (biểu tượng mạng/âm lượng/nguồn) và thông báo của màn khóa.
-- Bấm chuột / phím / chạm tại máy: Remote Shield ngắt remote, khóa máy, mở ô nhập mật khẩu (`screenShield._activateDialog`).
+- Bấm Ctrl+Alt+Del tại máy (hoặc bấm bất kỳ khi `takeoverKeys = "any"`): Remote Shield ngắt remote, khóa máy, mở ô nhập mật khẩu (`screenShield._activateDialog`). Phím khác, chuột, chạm tại máy không làm gì.
 - Thông báo GNOME ("Remote Shield"):
   - khi che xong: "Màn hình tại chỗ đã được che…";
   - khi không che được: kèm lý do, và "Đã ngắt phiên remote và khóa máy" nếu bật `failClosed`.
@@ -268,6 +296,8 @@ Thiết lập hệ thống liên quan:
 | 2026-11-13 | #26: dồn cửa sổ thật sự hoạt động: đặt bằng toạ độ thay cho `move_to_monitor` (không chuyển được cửa sổ Wayland), co kích thước vừa màn chính, đưa vào workspace đang xem; theo dõi tiếp cửa sổ mở mới / bị chuyển sang màn phụ trong lúc remote |
 | 2026-11-13 | #25: chặn input thật chuyển xuống shim (hook `libinput_get_event`): trước đó bộ lọc Clutter đứng sau bộ lọc của Mutter nên phím/chuột tại máy vẫn lọt vào app và bấm tại máy chỉ thỉnh thoảng ngắt được remote; con trỏ thật nay cũng đứng yên. Giữ phiên remote qua lần GNOME tắt/bật lại extension khi khóa máy; sửa lỗi `this._timers is null` |
 | 2026-11-13 | #19: tích hợp remote khi màn hình khóa (`allowWhenLocked`, mặc định bật); `install.sh` gỡ extension Allow Locked Remote Desktop (đã gỡ trên máy này) |
+| 2026-11-19 | Người tại máy lấy lại máy bằng **Ctrl+Alt+Del** (config `takeoverKeys`, mặc định `ctrl-alt-del`) thay vì bấm bất kỳ; màn che hiện "Press Ctrl + Alt + Del to unlock". Shim báo tổ hợp `2` trong `local-press` và khoá `input_combo_cad=1`; shim cũ thì extension tự dùng cách cũ. Lý do: người dùng muốn tránh việc một cú bấm bất kỳ (kể cả lỡ tay) cắt phiên remote. Lần ngắt RustDesk 20:36, 20:37 ngày này đã kiểm tra: không do Remote Shield (log RustDesk `Connection closed: deadline has elapsed`, `input_presses=0`) |
+| 2026-11-19 | Bản 2.1: che màn hình cả khi bị remote bằng RustDesk. Nhận ra phiên ScreenCast của RustDesk qua tiến trình `rustdesk --cm`, rồi dùng chung luồng của RDP (che, chặn input tại máy, dồn cửa sổ, fail-closed, khóa khi ngắt). Shim cho bàn phím, chuột uinput của RustDesk qua theo tên (`remote-devices`). Người tại máy bấm thì đóng luôn kết nối RustDesk (dừng `rustdesk --server`). Đã thử: shim với libinput giả, tìm tiến trình, service chạy lại `--server`. Chưa thử với kết nối RustDesk thật |
 
 ## 9. Cấu trúc thư mục
 
@@ -330,12 +360,14 @@ Code path cheatsheet:
 
 | Cần làm | File |
 |---|---|
-| Đổi điều kiện coi là phiên remote | `core.js` `_isRemote` |
+| Đổi điều kiện coi là phiên remote | `core.js` `_kind`, `_awaitRustDesk` |
+| Đổi cách đóng kết nối RustDesk | `core.js` `_closeRustDesk` |
+| Đổi danh sách thiết bị input của người remote (RustDesk) | `config.json` `remoteInputDevices`; shim đọc ở `remote_reload`, so khớp ở `input_from_remote` |
 | Đổi cách chặn input / phím khẩn cấp | `shield-shim.c` `input_drop`, `input_report`; `core.js` `_blockInput`, `_onLocalPress` |
 | Đổi quy tắc dồn/trả cửa sổ | `core.js` `_gatherWindows`, `_placeWindow`, `_watchWindows`, `_restoreWindows` |
 | Đổi kiểm tra an toàn / thời gian chờ | `core.js` `_verify`, `_shimProblem`, `config.json` `verifyMs` |
 | Đổi giao diện màn che | `overlay.js` (xem trước bằng `tools/preview-shield.js`), dòng gợi ý: `hint` trong config |
-| Đổi hành vi khi người tại máy bấm | `core.js` `_onLocalPress`, `_localTakeover` |
+| Đổi hành vi khi người tại máy bấm | `core.js` `_takeoverMode`, `_onLocalPress`, `_localTakeover`; tổ hợp phím: `shield-shim.c` `input_combo`; câu gợi ý: `core.js` `_defaultHint` |
 | Đổi màu nền, cách thay khung, xử lý cursor | `shield-shim.c` `create_fb`, hook `drmModeAtomicCommit` |
 | Thêm trường trạng thái | `shield-shim.c` `write_status` + `core.js` `readStatus`/`_shimProblem` + `shieldctl` |
 | Đổi cách cài / bật RDP | `install.sh` |
@@ -372,7 +404,10 @@ Trạng thái runtime (2026-11-13):
 | Khoá máy trước, 800 ms sau mới xoá cờ | Màn hình thật không được lộ desktop dù một khung |
 | `session-modes: [user, unlock-dialog]` | Khoá máy không trực tiếp tắt extension. Nhưng GNOME vẫn tắt/bật lại nó khi tắt một extension bật trước (xem 3.1), nên trạng thái cần giữ qua khóa máy phải nằm trong `_carry` |
 | Nhận diện bằng GType `RemoteDesktop` / `disable-animations` | Không che khi chỉ chia sẻ màn hình trong cuộc họp |
-| Chặn input thật ở shim (hook `libinput_get_event`), không ở bộ lọc Clutter (#25) | Bộ lọc của Mutter đứng trước và đã giao sự kiện cho app; libinput chỉ có thiết bị thật nên không cần phân biệt với thiết bị ảo RDP; chặn được cả di chuyển con trỏ. Bộ lọc Clutter chỉ giữ làm dự phòng khi shim đang chạy là bản cũ |
+| Phiên RustDesk = handle ScreenCast + đang có tiến trình `rustdesk --cm` | Handle của RustDesk giống hệt chia sẻ màn hình trong cuộc họp; Mutter không cho biết ứng dụng nào yêu cầu (portal đứng giữa). Tiến trình `--cm` chỉ chạy khi có người kết nối RustDesk vào |
+| Cho thiết bị input của RustDesk qua theo **tên**, không theo "thiết bị ảo" | Phần mềm như input-remapper biến bàn phím thật thành thiết bị uinput; cho mọi thiết bị ảo qua thì người tại máy gõ lọt qua màn che. Không có danh sách thì chặn hết (an toàn mặc định) |
+| Đóng kết nối RustDesk bằng cách dừng `rustdesk --server` của user | Dừng ScreenCast không ngắt RustDesk: bàn phím, chuột uinput vẫn điều khiển được máy. RustDesk không có lệnh ngắt kết nối gọi được từ ngoài; kết nối nằm trong `--server`, service root tự chạy lại tiến trình này |
+| Chặn input thật ở shim (hook `libinput_get_event`), không ở bộ lọc Clutter (#25) | Bộ lọc của Mutter đứng trước và đã giao sự kiện cho app; thiết bị ảo RDP không đi qua libinput (thiết bị uinput của RustDesk thì có, xử lý bằng `remote-devices`); chặn được cả di chuyển con trỏ. Bộ lọc Clutter chỉ giữ làm dự phòng khi shim đang chạy là bản cũ |
 | Cờ `input-block` có hạn 6 s, extension ghi lại mỗi 2 s | Chặn sai ở tầng libinput là mất cả bàn phím lẫn chuột (kể cả Ctrl+Alt+F3); cờ tự hết hạn khi extension không còn hoạt động |
 | Dồn cửa sổ bằng toạ độ, không bằng `move_to_monitor` | `move_to_monitor` không chạy với cửa sổ Wayland trên Mutter 18 (đã đo) |
 | RDP `mirror-primary` + dồn cửa sổ, không dùng `extend` | `extend` tạo màn ảo trống, người remote không thấy app đang mở; Alt+Tab không kéo cửa sổ sang màn RDP (đã thử) |
@@ -383,7 +418,7 @@ Trạng thái runtime (2026-11-13):
 | Cài theo user, đóng gói tar.gz thay vì .deb | Mọi thành phần nằm trong `$HOME`, không cần root; .deb chỉ đáng làm khi cần cài nhiều user/máy |
 | Giao tiếp qua file thay vì D-Bus | Shim chạy trong hook giao khung, phải cực rẻ và không gọi vào main loop; `access()` + ghi file nguyên tử là đủ |
 | Màn che giống màn khóa thay vì màn trắng có chữ | Người dùng yêu cầu (#20): người đi ngang chỉ thấy máy đang khóa, không lộ việc đang có người điều khiển; thao tác bấm để vào máy giống màn khóa thật |
-| Bấm bất kỳ tại máy là ngắt remote (localTakeover) | Giống màn khóa: chủ máy luôn lấy lại được máy và nhập mật khẩu; chuyển động chuột đơn thuần không tính để tránh lỡ tay |
+| Lấy lại máy bằng Ctrl+Alt+Del, không bằng bấm bất kỳ (2026-11-19; trước đó là bấm bất kỳ) | Người dùng yêu cầu: một cú bấm bất kỳ (lỡ tay, người đi ngang) không được cắt phiên remote. Ctrl+Alt+Del là thao tác có chủ ý, giống Windows. Shim chưa biết tổ hợp này (bản cũ) thì quay về bấm bất kỳ, để chủ máy luôn lấy lại được máy |
 | Ảnh vẽ sẵn theo kích thước màn hình, shim chỉ chép | Shim chạy trong đường giao khung, không được vẽ chữ hay làm mờ; mọi xử lý nặng làm ở extension (làm mờ chỉ khi đổi hình nền) |
 | Tên "Remote Shield" | Người dùng chọn (từ chối "Veil"). Không đổi tên khi chưa hỏi |
 
@@ -408,7 +443,9 @@ Trạng thái runtime (2026-11-13):
 | Bấm tại máy để ngắt remote: máy khóa / mở rèm 2 lần, sau khi mở khóa gõ mãi không ra chữ (log `Set global engine failed: Operation was cancelled`) | Một phiên RDP có 2 handle dừng lệch nhau; handle dừng trước làm `_sync` thấy còn 1 handle và kéo rèm lại, rồi lại mở rèm + khóa; việc chuyển bộ gõ IBus (Bamboo) của màn khóa bị huỷ giữa chừng | `_stopRemote` bỏ theo dõi mọi handle trước khi dừng; `_disengage` không gọi `lock()` khi `screenShield.locked` đã đúng (#24) |
 | Bấm chuột / phím tại máy không ngắt remote, hoặc chỉ thỉnh thoảng (người dùng tưởng phải bấm chuột + phím cùng lúc); phím tại máy lọt vào app trong lúc remote | `Clutter.Event.add_filter` xếp sau bộ lọc của Mutter; Mutter giao sự kiện cho cửa sổ Wayland / IBus / phím tắt rồi trả `EVENT_STOP`. Bộ lọc của extension chỉ thấy sự kiện khi con trỏ (đang ẩn) tình cờ nằm trên hình nền, thanh trên cùng | Chặn ở shim (#25). Bài học: không dùng bộ lọc Clutter để chặn input đi vào app trên Mutter Wayland. Khi chẩn đoán, log mọi lần bấm cả từ thiết bị ảo: không có dòng nào nghĩa là bộ lọc không nhận được sự kiện |
 | `JS ERROR: TypeError: can't access property "add", this._timers is null` ngay sau `đã tắt` lúc ngắt remote | `lock()` trong `_disengage` làm GNOME tắt extension đồng bộ (dây chuyền tắt/bật khi khóa máy), rồi `_disengage` chạy tiếp và tạo timer trên đối tượng đã tắt | `_timeout` trả 0 khi đã tắt; `_disengage` dừng sau `lock()` nếu đã bị tắt; ô mật khẩu mở ngay sau `lock()` (#25) |
-| Thử logic chặn input ngoài gnome-shell | Shim chỉ hoạt động khi `comm == gnome-shell` | Build libinput giả (`libinput_get_event` trả sự kiện dựng sẵn) và chương trình đặt tên `gnome-shell`, chạy với `HOME`/`XDG_RUNTIME_DIR` tạm và `LD_PRELOAD` trỏ tới bản shim chép ra đường dẫn không có dấu cách |
+| Thử logic chặn input ngoài gnome-shell | Shim chỉ hoạt động khi `comm == gnome-shell` | Build libinput giả thành **thư viện riêng** (`libinput_get_event` trả sự kiện dựng sẵn, `libinput_device_get_name` trả tên thiết bị; để trong file thực thi thì `dlsym(RTLD_NEXT)` của shim không thấy) và chương trình đặt tên `gnome-shell`, chạy với `HOME`/`XDG_RUNTIME_DIR` tạm và `LD_PRELOAD` trỏ tới bản shim chép ra đường dẫn không có dấu cách |
+| Có người kết nối RustDesk vào nhưng màn hình thật không được che (log: `phiên chia sẻ mới: kiểu=MetaScreenCastSessionHandle disable-animations=false` rồi không có `kéo rèm`) | Trước 2026-11-19 Remote Shield chỉ nhận RDP; RustDesk trên Wayland chỉ tạo handle ScreenCast giống chia sẻ màn hình trong cuộc họp | Bản 2.1 nhận ra qua tiến trình `rustdesk --cm`. Nếu vẫn không che: xem log có dòng `phiên ScreenCast này không phải RustDesk` (không thấy `--cm` trong 3 s) |
+| Người remote qua RustDesk thấy màn hình nhưng thao tác là phiên bị ngắt ngay | Shim coi bàn phím, chuột uinput của RustDesk là người tại máy: shim đang chạy là bản cũ (chưa đăng xuất/đăng nhập lại sau khi cài), hoặc tên thiết bị không khớp `remoteInputDevices` | `shieldctl status`: phải có `input_remote_names=2`. Tên thiết bị thật: `grep Name /proc/bus/input/devices` |
 | Log có `JS ERROR … grabbedsOldRect` | Lỗi của extension tiling-assistant | Không liên quan, bỏ qua |
 | Máy tự khóa sau khi ngắt, lần sau không remote vào được (máy mới) | GNOME chặn remote khi khóa; trước đây phải cài thêm extension Allow Locked Remote Desktop | `allowWhenLocked` (#19) |
 | Log `meta_dbus_session_manager_uninhibit: assertion 'priv->inhibit_count > 0' failed` | Extension Allow Locked Remote Desktop bỏ qua lệnh chặn nhưng vẫn để lệnh mở chặn chạy khi mở khóa | Remote Shield bỏ qua cả cặp; nếu còn thấy log này, kiểm tra xem còn extension nào khác đè `inhibit_remote_access` |

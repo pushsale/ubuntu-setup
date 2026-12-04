@@ -1,9 +1,11 @@
 // Remote Shield
-// Khi có phiên Remote Desktop (RDP của gnome-remote-desktop) đang chạy:
+// Khi có phiên remote đang chạy — RDP của gnome-remote-desktop, hoặc RustDesk (xem _awaitRustDesk):
 //   - màn hình thật hiện màn che giống hệt màn khóa (hình nền mờ, giờ, ngày, dòng gợi ý) nhờ thư viện
 //     shield-shim nạp trong gnome-shell; hình gửi cho người remote không bị ảnh hưởng
 //   - chặn chuột, bàn phím, touchpad thật tại máy (shim bỏ sự kiện ngay từ libinput); chỉ nhận thao tác từ phía remote
-//   - người tại máy bấm chuột / phím bất kỳ -> ngắt remote, khóa máy, hiện ô nhập mật khẩu (localTakeover)
+//     (bàn phím, chuột ảo của RustDesk cũng đi qua libinput: shim nhận ra theo tên và cho qua)
+//   - người tại máy bấm Ctrl+Alt+Del (takeoverKeys = 'ctrl-alt-del', mặc định) hoặc bấm phím / chuột bất kỳ
+//     (takeoverKeys = 'any') -> ngắt remote, khóa máy, hiện ô nhập mật khẩu (localTakeover)
 // Khi phiên remote kết thúc: mở lại input, khóa máy, rồi mới trả lại màn hình.
 // Không che được màn hình (shim chưa nạp / driver từ chối) -> ngắt phiên remote và khóa máy (failClosed).
 //
@@ -12,7 +14,9 @@
 //   shield-<W>x<H>.png  ảnh màn che toàn màn cho từng kích thước màn hình (overlay.js vẽ, mỗi phút vẽ lại)
 //   shield.gen          đổi nội dung mỗi lần vẽ lại -> shim vẽ lại khung đang hiển thị
 //   input-block         có file và được ghi lại mỗi 2 s = chặn input thật (quá 6 s không ghi lại -> shim thôi chặn)
-//   local-press         shim ghi "<số lần bấm> <1 nếu Ctrl+Alt+Shift+Backspace>" mỗi lần người tại máy bấm
+//   local-press         shim ghi "<số lần bấm> <tổ hợp>" mỗi lần người tại máy bấm; tổ hợp 1 = Ctrl+Alt+Shift+Backspace,
+//                       2 = Ctrl+Alt+Del, 0 = phím / nút khác
+//   remote-devices      tên thiết bị input của phần mềm remote (mỗi dòng một tên): shim không chặn, không tính là người tại máy
 //   shim-status         trạng thái shim ghi ra (pid, want_blank, swapped_since_on, swap_failed, guard, input_hook...)
 
 import Gettext from 'gettext';
@@ -37,15 +41,30 @@ const DEFAULTS = {
     verifyMs: 4000,           // thời gian chờ khung trắng đầu tiên lên màn hình
     gatherWindows: true,      // dồn cửa sổ ở màn phụ sang màn chính (màn RDP thấy), trả về chỗ cũ khi ngắt
     allowWhenLocked: true,    // vẫn cho kết nối Desktop Sharing khi màn hình đang khóa (GNOME mặc định chặn)
-    localTakeover: true,      // người tại máy bấm chuột / phím -> ngắt remote, khóa máy, hiện ô mật khẩu
-    hint: '',                 // '' = đúng câu gợi ý của màn khóa GNOME (dịch theo ngôn ngữ hệ thống); null = không có dòng gợi ý
+    localTakeover: true,      // người tại máy được lấy lại máy: ngắt remote, khóa máy, hiện ô mật khẩu
+    // Cách lấy lại máy khi localTakeover bật: 'ctrl-alt-del' = chỉ tổ hợp Ctrl+Alt+Del (phím khác, chuột bị bỏ qua);
+    // 'any' = bấm phím / nút chuột bất kỳ. Shim bản cũ chưa báo được Ctrl+Alt+Del thì tạm dùng 'any'.
+    takeoverKeys: 'ctrl-alt-del',
+    // '' = câu gợi ý theo cách lấy lại máy: "Press Ctrl + Alt + Del to unlock" (ctrl-alt-del), hoặc đúng câu của
+    // màn khóa GNOME "Click or press a key to unlock" (any); dịch theo ngôn ngữ hệ thống. null = không có dòng gợi ý
+    hint: '',
+    rustdesk: true,           // che cả khi bị remote bằng RustDesk
+    // Tên thiết bị input ảo của phần mềm remote (RustDesk 1.5: bàn phím uinput và chuột của thư viện mouce).
+    // Shim cho thiết bị có tên trùng khớp đi qua; tên khác (thiết bị thật) vẫn bị chặn.
+    remoteInputDevices: ['RustDesk UInput Keyboard', 'mouce-library-fake-mouse'],
 };
+
+// Phiên RustDesk: tiến trình connection manager (`rustdesk --cm`) chạy khi có người kết nối vào.
+// Phiên ScreenCast của RustDesk và tiến trình này bắt đầu gần như cùng lúc: chờ tối đa RUSTDESK_WAIT_MS.
+const RUSTDESK_WAIT_MS = 3000;
+const RUSTDESK_POLL_MS = 250;
 
 const RUN_DIR = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'remote-shield']);
 const FLAG = GLib.build_filenamev([RUN_DIR, 'blank']);
 const STATUS = GLib.build_filenamev([RUN_DIR, 'shim-status']);
 const INPUT_FLAG = GLib.build_filenamev([RUN_DIR, 'input-block']);
 const PRESS_FILE = GLib.build_filenamev([RUN_DIR, 'local-press']);
+const REMOTE_DEVS = GLib.build_filenamev([RUN_DIR, 'remote-devices']);
 const INPUT_BEAT_MS = 2000;
 const OLD_OVERLAY = GLib.build_filenamev([RUN_DIR, 'shield.png']); // ảnh chữ kiểu cũ (nền trắng)
 const GEN = GLib.build_filenamev([RUN_DIR, 'shield.gen']);          // đổi nội dung = báo shim vẽ lại
@@ -106,6 +125,35 @@ function setFlag(on) {
     writeFlag(FLAG, on);
 }
 
+// Các tiến trình RustDesk của user hiện tại: [{pid, args}] (args bỏ đường dẫn chương trình).
+// Tiến trình `rustdesk --service` chạy bằng root nên không nằm trong danh sách (và không được đụng tới).
+function rustDeskProcs() {
+    const uid = new Gio.Credentials().get_unix_user();
+    const out = [];
+    try {
+        const en = Gio.File.new_for_path('/proc').enumerate_children('standard::name,unix::uid',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        let info;
+        while ((info = en.next_file(null)) !== null) {
+            const pid = info.get_name();
+            if (!/^\d+$/.test(pid) || info.get_attribute_uint32('unix::uid') !== uid)
+                continue;
+            try {
+                const [ok, bytes] = GLib.file_get_contents(`/proc/${pid}/cmdline`);
+                const argv = ok ? new TextDecoder().decode(bytes).split('\0').filter(a => a) : [];
+                if (argv.length && GLib.path_get_basename(argv[0]) === 'rustdesk')
+                    out.push({pid, args: argv.slice(1)});
+            } catch (e) {
+                // tiến trình vừa thoát
+            }
+        }
+        en.close(null);
+    } catch (e) {
+        log(`không đọc được danh sách tiến trình: ${e.message}`);
+    }
+    return out;
+}
+
 export class ShieldCore {
     // carry: object do extension.js giữ qua các lần tắt/bật (core.js được nạp lại mỗi lần bật).
     constructor(path, carry = {}) {
@@ -133,6 +181,9 @@ export class ShieldCore {
 
         setFlag(false); // phiên mới luôn bắt đầu với màn hình bình thường
         writeFlag(INPUT_FLAG, false);
+        this._rustdesk = new Set(); // handle thuộc phiên RustDesk (cũng nằm trong _handles)
+        this._pending = new Map();  // handle ScreenCast đang chờ xác định có phải RustDesk -> id tín hiệu 'stopped'
+        this._writeRemoteDevices();
         this._painter = new ShieldPainter(CACHE_DIR);
         this._bgSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
         this._ifSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
@@ -161,7 +212,7 @@ export class ShieldCore {
         if (carried && GLib.get_monotonic_time() - carried.time < 10 * GLib.USEC_PER_SEC && carried.list.length) {
             log(`tiếp tục theo dõi ${carried.list.length} handle remote từ trước khi extension được bật lại`);
             for (const handle of carried.list)
-                this._track(handle);
+                this._track(handle, carried.rustdesk?.includes(handle));
         }
     }
 
@@ -178,10 +229,15 @@ export class ShieldCore {
         // Phiên remote vẫn chạy: chuyển handle cho lần bật kế tiếp (thường ngay sau đó) để kéo rèm lại.
         // Không làm vậy thì người remote khóa máy rồi mở khóa -> màn hình thật lộ desktop.
         this._carry.handles = this._handles.size
-            ? {list: [...this._handles.keys()], time: GLib.get_monotonic_time()} : null;
+            ? {list: [...this._handles.keys()], rustdesk: [...this._rustdesk], time: GLib.get_monotonic_time()} : null;
         for (const [h, id] of this._handles)
             h.disconnect(id);
         this._handles.clear();
+        for (const [h, id] of this._pending)
+            h.disconnect(id);
+        this._pending.clear();
+        this._rustdesk.clear();
+        writeFlag(REMOTE_DEVS, false);
         this._pressMonitor?.cancel();
         this._pressMonitor = null;
         this._blockInput(false);
@@ -196,6 +252,8 @@ export class ShieldCore {
         this._ifSettings = null;
         this._controller = null;
         this._handles = null;
+        this._pending = null;
+        this._rustdesk = null;
         this._timers = null;
         this._cfg = null;
         log('đã tắt');
@@ -271,7 +329,7 @@ export class ShieldCore {
                 textScale: this._ifSettings.get_double('text-scaling-factor'),
                 time, date,
                 // giống hệt màn khóa: không lộ ra là đang có người điều khiển từ xa
-                hint: this._cfg.hint === '' ? Gettext.domain('gnome-shell').gettext('Click or press a key to unlock') : this._cfg.hint,
+                hint: this._cfg.hint === '' ? this._defaultHint() : this._cfg.hint,
             };
             const done = new Set();
             for (let i = 0; i < global.display.get_n_monitors(); i++) {
@@ -289,6 +347,15 @@ export class ShieldCore {
         } catch (e) {
             log(`không vẽ được ảnh màn che: ${e.message}`);
         }
+    }
+
+    // Câu gợi ý mặc định trên màn che: nói đúng thao tác để lấy lại máy.
+    _defaultHint() {
+        if (this._takeoverMode() === 'ctrl-alt-del') {
+            const vi = GLib.get_language_names()[0]?.startsWith('vi');
+            return vi ? 'Nhấn Ctrl + Alt + Del để mở khóa' : 'Press Ctrl + Alt + Del to unlock';
+        }
+        return Gettext.domain('gnome-shell').gettext('Click or press a key to unlock');
     }
 
     // Trong lúc che: vẽ lại đúng đầu mỗi phút để đồng hồ chạy như màn khóa thật.
@@ -341,22 +408,36 @@ export class ShieldCore {
         }
     }
 
+    // Cách người tại máy lấy lại máy đang có hiệu lực: 'none' (tắt localTakeover), 'any', 'ctrl-alt-del'.
+    // 'ctrl-alt-del' cần shim báo được tổ hợp này (input_combo_cad=1, shim từ 2026-11-19); shim cũ thì dùng 'any'
+    // để người tại máy vẫn lấy lại được máy.
+    _takeoverMode() {
+        if (!this._cfg.localTakeover)
+            return 'none';
+        if (this._cfg.takeoverKeys === 'any')
+            return 'any';
+        const st = readStatus();
+        return st?.pid === this._shellPid && st.input_combo_cad === '1' ? 'ctrl-alt-del' : 'any';
+    }
+
     _onLocalPress() {
         if (!this._engaged)
             return;
-        let combo = false;
+        let combo = '0';
         try {
             const [ok, bytes] = GLib.file_get_contents(PRESS_FILE);
-            combo = ok && new TextDecoder().decode(bytes).trim().split(' ')[1] === '1';
+            combo = ok ? new TextDecoder().decode(bytes).trim().split(' ')[1] ?? '0' : '0';
         } catch (e) {
             // file vừa bị xoá
         }
-        // Tắt localTakeover: vẫn còn lối thoát Ctrl+Alt+Shift+Backspace
-        if (this._cfg.localTakeover || combo)
+        // Ctrl+Alt+Shift+Backspace luôn là lối thoát khẩn cấp, kể cả khi tắt localTakeover
+        const mode = this._takeoverMode();
+        if (combo === '1' || mode === 'any' || (mode === 'ctrl-alt-del' && combo === '2'))
             this._localTakeover();
     }
 
-    // Người tại máy bấm chuột / phím trên màn che: ngắt remote, khóa máy, mở sẵn ô mật khẩu.
+    // Người tại máy lấy lại máy (Ctrl+Alt+Del, hoặc phím / chuột bất kỳ tuỳ takeoverKeys): ngắt remote, khóa máy,
+    // mở sẵn ô mật khẩu.
     _localTakeover() {
         if (this._takingOver || !this._engaged)
             return;
@@ -427,27 +508,83 @@ export class ShieldCore {
 
     // ---------- theo dõi phiên remote ----------
 
-    _isRemote(handle) {
+    // Ghi $RUN/remote-devices cho shim: thao tác từ các thiết bị này là của người remote, không chặn.
+    _writeRemoteDevices() {
+        const names = (this._cfg.rustdesk ? this._cfg.remoteInputDevices ?? [] : [])
+            .filter(n => typeof n === 'string' && n && !n.includes('\n'));
+        if (!names.length) {
+            writeFlag(REMOTE_DEVS, false);
+            return;
+        }
+        try {
+            GLib.mkdir_with_parents(RUN_DIR, 0o700);
+            GLib.file_set_contents(REMOTE_DEVS, `${names.join('\n')}\n`);
+        } catch (e) {
+            log(`không ghi được ${REMOTE_DEVS}: ${e.message}`);
+        }
+    }
+
+    // Phiên RDP: handle RemoteDesktop, hoặc ScreenCast tắt hiệu ứng (gnome-remote-desktop yêu cầu disable-animations).
+    // Phiên ScreenCast thường (vd. chia sẻ màn hình trong cuộc họp, hoặc RustDesk) thì trả 'screencast'.
+    _kind(handle) {
         const type = handle.constructor?.$gtype?.name ?? '';
         const noAnim = handle.get_disable_animations?.() ?? false;
         log(`phiên chia sẻ mới: kiểu=${type} disable-animations=${noAnim} is-recording=${handle.is_recording}`);
-        return type.includes('RemoteDesktop') || noAnim || this._cfg.matchAllRemote;
+        if (type.includes('RemoteDesktop') || noAnim || this._cfg.matchAllRemote)
+            return 'rdp';
+        return type.includes('ScreenCast') ? 'screencast' : null;
     }
 
     _onNewHandle(handle) {
-        if (!this._isRemote(handle))
-            return; // vd. chia sẻ màn hình trong cuộc họp: không che
-        this._track(handle);
+        const kind = this._kind(handle);
+        if (kind === 'rdp')
+            this._track(handle);
+        else if (kind === 'screencast' && this._cfg.rustdesk)
+            this._awaitRustDesk(handle);
     }
 
-    _track(handle) {
+    // Phiên ScreenCast chỉ tính là remote khi đang có kết nối RustDesk vào máy (có tiến trình `rustdesk --cm`).
+    // Chia sẻ màn hình trong cuộc họp cũng là ScreenCast, nhưng không có tiến trình đó -> không che.
+    _awaitRustDesk(handle) {
+        const start = GLib.get_monotonic_time();
+        const id = handle.connect('stopped', () => {
+            handle.disconnect(id);
+            this._pending?.delete(handle);
+        });
+        this._pending.set(handle, id);
+        const check = () => {
+            if (!this._pending?.has(handle))
+                return GLib.SOURCE_REMOVE; // phiên đã dừng trước khi xác định xong
+            if (rustDeskProcs().some(p => p.args.includes('--cm'))) {
+                this._pending.delete(handle);
+                handle.disconnect(id);
+                log('phiên ScreenCast này là của RustDesk (đang có kết nối RustDesk vào máy): che màn hình');
+                this._track(handle, true);
+                return GLib.SOURCE_REMOVE;
+            }
+            if ((GLib.get_monotonic_time() - start) / 1000 >= RUSTDESK_WAIT_MS) {
+                this._pending.delete(handle);
+                handle.disconnect(id);
+                log('phiên ScreenCast này không phải RustDesk (không có kết nối RustDesk vào máy): không che');
+                return GLib.SOURCE_REMOVE;
+            }
+            this._timeout(RUSTDESK_POLL_MS, check);
+            return GLib.SOURCE_REMOVE;
+        };
+        check();
+    }
+
+    _track(handle, rustdesk = false) {
         const id = handle.connect('stopped', () => {
             handle.disconnect(id);
             this._handles?.delete(handle);
+            this._rustdesk?.delete(handle);
             log('phiên remote kết thúc');
             this._sync();
         });
         this._handles.set(handle, id);
+        if (rustdesk)
+            this._rustdesk.add(handle);
         this._sync();
     }
 
@@ -466,7 +603,9 @@ export class ShieldCore {
         // dừng không cùng lúc; nếu vẫn nghe 'stopped' thì handle dừng trước làm _sync thấy còn 1 handle
         // và kéo rèm lại giữa chừng -> khóa / mở rèm 2 lần, làm hỏng việc chuyển bộ gõ (IBus) khi mở khóa.
         const handles = [...(this._handles ?? new Map())];
+        const rustdesk = (this._rustdesk?.size ?? 0) > 0;
         this._handles?.clear();
+        this._rustdesk?.clear();
         for (const [h, id] of handles) {
             try {
                 h.disconnect(id);
@@ -481,6 +620,25 @@ export class ShieldCore {
         }
         if (handles.length)
             log(`đã dừng ${handles.length} handle remote`);
+        if (rustdesk)
+            this._closeRustDesk();
+    }
+
+    // Dừng ScreenCast chỉ làm người remote mất hình: RustDesk vẫn giữ kết nối và bàn phím, chuột ảo vẫn điều khiển
+    // được máy. Kết nối nằm trong tiến trình `rustdesk --server` của user (cửa sổ `--cm` chỉ là giao diện quản lý):
+    // dừng cả hai để đóng kết nối. Service RustDesk (root) tự chạy lại `--server` để nhận kết nối mới.
+    _closeRustDesk() {
+        const procs = rustDeskProcs().filter(p => p.args.includes('--server') || p.args.includes('--cm'));
+        if (!procs.length) {
+            log('không còn tiến trình RustDesk nào giữ kết nối');
+            return;
+        }
+        try {
+            Gio.Subprocess.new(['kill', '-TERM', ...procs.map(p => p.pid)], Gio.SubprocessFlags.NONE);
+            log(`đóng kết nối RustDesk: dừng ${procs.map(p => `${p.pid} (${p.args.join(' ')})`).join(', ')}`);
+        } catch (e) {
+            log(`không đóng được kết nối RustDesk: ${e.message}`);
+        }
     }
 
     // ---------- kéo / mở rèm ----------
@@ -733,14 +891,18 @@ export class ShieldCore {
         if (PASS_EVENTS.has(type))
             return Clutter.EVENT_PROPAGATE;
         const device = event.get_source_device();
-        // Thiết bị ảo của phiên remote không có device node -> cho qua
+        // Thiết bị ảo của phiên RDP không có device node -> cho qua
         if (!device || !device.get_device_node())
+            return Clutter.EVENT_PROPAGATE;
+        // Thiết bị uinput của RustDesk có device node như thiết bị thật: nhận ra theo tên
+        if (this._cfg.rustdesk && (this._cfg.remoteInputDevices ?? []).includes(device.get_device_name()))
             return Clutter.EVENT_PROPAGATE;
 
         const press = type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.KEY_PRESS ||
             type === Clutter.EventType.TOUCH_BEGIN;
         if (press) {
-            let takeover = this._cfg.localTakeover;
+            // Bộ lọc này chỉ chạy khi shim là bản cũ (không có input_combo_cad) nên _takeoverMode() trả 'any' hoặc 'none'
+            let takeover = this._takeoverMode() === 'any';
             if (!takeover && type === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_BackSpace) {
                 // Tắt localTakeover: vẫn còn lối thoát Ctrl+Alt+Shift+Backspace
                 const need = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SHIFT_MASK;

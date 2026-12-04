@@ -6,7 +6,7 @@ Bộ công cụ tự viết để tuỳ biến và vận hành máy Ubuntu 26.04
 
 | Thư mục | Phạm vi | Trạng thái | Cập nhật |
 |---|---|---|---|
-| [remote-shield/](remote-shield/overview.md) | Khi có người remote RDP, màn hình thật trông như đang khóa; người remote vẫn thấy và điều khiển desktop; bấm tại máy để lấy lại máy | đang chạy | 2026-11-13 |
+| [remote-shield/](remote-shield/overview.md) | Khi có người remote bằng RDP hoặc RustDesk, màn hình thật trông như đang khóa; người remote vẫn thấy và điều khiển desktop; bấm Ctrl+Alt+Del tại máy để lấy lại máy | đang chạy | 2026-11-19 |
 | [system-hud/](system-hud/overview.md) | Bảng theo dõi CPU/RAM/GPU/ổ đĩa/mạng/nhiệt độ vẽ trên desktop, dưới mọi cửa sổ (tên cũ: Sci-Fi HUD); bố cục các khối giống bản Windows (mỗi khối một vòng đo); cửa sổ cấu hình mở từ biểu tượng trên thanh trên cùng | đang chạy | 2026-11-18 |
 | [system-hud-windows/](system-hud-windows/overview.md) | Bản Windows của System HUD (C# .NET Framework 4.8, GDI+): theme Orbital, font Noto nhúng sẵn, mỗi khối một vòng tròn (ổ đĩa và mạng hai vòng), cửa sổ trong suốt dưới mọi cửa sổ, tự chạy khi đăng nhập | đang chạy | 2026-11-18 |
 | [quick-shot/](quick-shot/overview.md) | Phím Print: chọn vùng bằng giao diện GNOME rồi vẽ chữ, mũi tên, khung; Copy hoặc Lưu PNG (thay Flameshot) | đang chạy | 2026-11-17 |

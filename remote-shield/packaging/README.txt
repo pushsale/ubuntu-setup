@@ -1,15 +1,16 @@
 REMOTE SHIELD — remote vào Ubuntu kiểu Windows Remote Desktop
 ================================================================
 
-Khi có người kết nối RDP vào phiên đang mở:
+Khi có người kết nối vào phiên đang mở bằng RDP hoặc RustDesk:
   - Màn hình thật tại máy trông như đang khóa (hình nền mờ, đồng hồ), không lộ là có người remote.
-  - Bàn phím, chuột tại chỗ không điều khiển được máy. Bấm chuột hoặc phím bất kỳ: phiên remote
-    bị ngắt và ô nhập mật khẩu hiện ra để chủ máy vào máy.
+  - Bàn phím, chuột tại chỗ không điều khiển được máy. Bấm Ctrl + Alt + Del: phiên remote bị ngắt
+    (RustDesk: kết nối bị đóng hẳn) và ô nhập mật khẩu hiện ra để chủ máy vào máy.
   - Người remote vẫn thấy và điều khiển desktop thật, đủ mọi app đang mở.
   - Cửa sổ ở màn phụ được dồn sang màn chính để người remote thấy hết.
 Khi ngắt kết nối: cửa sổ về lại chỗ cũ, máy tự khoá, màn hình hiện lại bình thường.
 Máy đang khoá vẫn remote vào được: người remote thấy màn khoá, mở khoá từ xa (màn hình thật vẫn hiện màn khoá).
 Không cần cài thêm extension "Allow Locked Remote Desktop"; nếu máy đã có, install.sh tự gỡ.
+RustDesk (gói .deb, đã thử bản 1.5.3): không cần cấu hình thêm. Chia sẻ màn hình khi họp trực tuyến không bị che.
 
 YÊU CẦU
   - Ubuntu dùng GNOME Shell 50 trên Wayland (đã thử: Ubuntu 26.04, card NVIDIA).
@@ -42,7 +43,7 @@ LỆNH HỮU ÍCH
   shieldctl status     trạng thái thư viện che màn hình
   shieldctl log        log gần nhất
   shieldctl off        tắt màn che bằng tay (gõ mù được nếu màn che bị kẹt)
-  Tại máy khi đang có remote: bấm chuột hoặc phím bất kỳ để ngắt remote và nhập mật khẩu
+  Tại máy khi đang có remote: bấm Ctrl + Alt + Del để ngắt remote và nhập mật khẩu
 
 AN TOÀN
   Nếu không xác nhận được màn hình thật đã bị che, Remote Shield chủ động ngắt kết nối remote

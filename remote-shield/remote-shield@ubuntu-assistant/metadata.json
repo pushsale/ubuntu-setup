@@ -1,7 +1,7 @@
 {
   "uuid": "remote-shield@ubuntu-assistant",
   "name": "Remote Shield",
-  "description": "Khi có phiên Remote Desktop (RDP): màn hình thật chuyển trắng (qua shield-shim) và chặn chuột/bàn phím tại chỗ; người remote vẫn thấy và điều khiển desktop bình thường. Khi ngắt kết nối: khóa máy rồi trả lại màn hình.",
+  "description": "Khi có phiên remote (RDP của GNOME hoặc RustDesk): màn hình thật hiện giống màn khóa (qua shield-shim) và chặn chuột, bàn phím tại máy; người remote vẫn thấy và điều khiển desktop bình thường. Người tại máy bấm Ctrl+Alt+Del thì ngắt remote và hiện ô mật khẩu. Khi ngắt kết nối: khóa máy rồi mới trả lại màn hình.",
   "shell-version": [
     "50"
   ],
@@ -9,5 +9,5 @@
     "user",
     "unlock-dialog"
   ],
-  "version-name": "2.0"
+  "version-name": "2.1"
 }

@@ -1,8 +1,8 @@
 # Remote Shield
 
-Remote desktop kiểu Windows cho Ubuntu (GNOME 50, Wayland). Khi có người kết nối RDP vào phiên đang mở, màn hình thật tại máy trông như đang khóa, bàn phím và chuột tại máy bị chặn. Người remote vẫn thấy và điều khiển desktop thật với đủ app đang mở. Người ngồi tại máy bấm phím hoặc chuột bất kỳ là phiên remote bị ngắt và ô nhập mật khẩu hiện ra.
+Remote desktop kiểu Windows cho Ubuntu (GNOME 50, Wayland). Khi có người kết nối vào phiên đang mở bằng RDP hoặc RustDesk, màn hình thật tại máy trông như đang khóa, bàn phím và chuột tại máy bị chặn. Người remote vẫn thấy và điều khiển desktop thật với đủ app đang mở. Người ngồi tại máy bấm **Ctrl + Alt + Del** là phiên remote bị ngắt và ô nhập mật khẩu hiện ra.
 
-> **In English.** A GNOME Shell extension that makes GNOME's built-in RDP behave like Windows Remote Desktop: while someone is connected, the physical screen shows a lock-screen look-alike and local keyboard/mouse are blocked; any local key press or click ends the remote session and shows the password prompt.
+> **In English.** A GNOME Shell extension that makes GNOME's built-in RDP (and RustDesk) behave like Windows Remote Desktop: while someone is connected, the physical screen shows a lock-screen look-alike and local keyboard/mouse are blocked; pressing Ctrl+Alt+Del at the machine ends the remote session and shows the password prompt.
 
 Cài cùng các công cụ khác khi chuyển sang máy Ubuntu mới: xem [initial-setup](../initial-setup/README.md).
 
@@ -59,11 +59,21 @@ Dùng Remote Desktop Connection (Windows), Windows App (macOS) hoặc Remmina (L
 
 Xem cổng thực tế: `grdctl status` và `sudo grdctl --system status`. Nếu bật tường lửa: `sudo ufw allow 3389:3390/tcp`.
 
+### RustDesk
+
+Máy có cài RustDesk (gói .deb) thì kết nối RustDesk vào cũng được che như RDP, không cần cấu hình thêm:
+
+- Remote Shield coi là phiên RustDesk khi RustDesk bắt đầu lấy hình màn hình trong lúc có người đang kết nối RustDesk vào máy. Chia sẻ màn hình khi họp trực tuyến không bị che.
+- Bàn phím, chuột của người remote qua RustDesk vẫn dùng bình thường; chỉ bàn phím, chuột thật tại máy bị chặn.
+- Người tại máy bấm Ctrl + Alt + Del: Remote Shield đóng hẳn kết nối RustDesk (không chỉ tắt hình), rồi khóa máy và hiện ô mật khẩu. RustDesk tự chạy lại sau vài giây để nhận kết nối mới.
+- Đã thử với RustDesk 1.5.3. Bản RustDesk khác đặt tên bàn phím, chuột ảo khác thì sửa khoá `remoteInputDevices` (xem Cấu hình).
+- Không muốn che phiên RustDesk: đặt `rustdesk` thành `false`.
+
 ## Khi đang có người remote
 
-- Màn hình thật: hình nền mờ, đồng hồ, ngày, câu "Click or press a key to unlock", giống màn khóa GNOME.
+- Màn hình thật: hình nền mờ, đồng hồ, ngày, giống màn khóa GNOME, kèm câu "Press Ctrl + Alt + Del to unlock" (máy cài tiếng Việt: "Nhấn Ctrl + Alt + Del để mở khóa").
 - Bàn phím, chuột thật tại máy không tác động vào máy; con trỏ thật đứng yên.
-- Người tại máy bấm phím hoặc chuột bất kỳ: phiên remote bị ngắt, máy khóa, ô nhập mật khẩu hiện ra.
+- Người tại máy bấm Ctrl + Alt + Del (Del thường hoặc Del ở bàn phím số): phiên remote bị ngắt (với RustDesk: kết nối bị đóng), máy khóa, ô nhập mật khẩu hiện ra. Phím khác và chuột tại máy không làm gì, nên lỡ tay chạm vào máy không làm mất phiên remote.
 - Máy hai màn hình: RDP chỉ gửi màn chính, nên các cửa sổ ở màn phụ được dồn sang màn chính trong lúc remote và trả về chỗ cũ khi ngắt.
 - Ngắt kết nối: máy tự khóa rồi mới hiện lại màn hình.
 - Máy đang khóa vẫn remote vào được: người remote thấy màn khóa và mở khóa từ xa, màn hình thật vẫn được che.
@@ -78,7 +88,7 @@ Xem cổng thực tế: `grdctl status` và `sudo grdctl --system status`. Nếu
   rm ~/.config/systemd/user/org.gnome.Shell@.service.d/remote-shield.conf
   ```
 
-Remote Shield nạp một thư viện nhỏ vào tiến trình `gnome-shell` (LD_PRELOAD) để thay hình ảnh gửi ra màn hình thật và chặn input thật. Mọi thứ cài trong thư mục home của user, không sửa file hệ thống.
+Remote Shield nạp một thư viện nhỏ vào tiến trình `gnome-shell` (LD_PRELOAD) để thay hình ảnh gửi ra màn hình thật và chặn input thật. Sau khi cập nhật Remote Shield, đăng xuất rồi đăng nhập lại để thư viện mới có hiệu lực. Mọi thứ cài trong thư mục home của user, không sửa file hệ thống.
 
 ## Gỡ cài đặt
 
@@ -96,12 +106,15 @@ File `~/.local/share/gnome-shell/extensions/remote-shield@ubuntu-assistant/confi
 | Khoá | Mặc định | Ý nghĩa |
 |---|---|---|
 | `blockInput` | `true` | Chặn bàn phím, chuột thật trong lúc remote |
-| `localTakeover` | `true` | Bấm tại máy là ngắt remote. `false`: chỉ Ctrl+Alt+Shift+Backspace |
+| `localTakeover` | `true` | Người tại máy lấy lại được máy (ngắt remote). `false`: chỉ Ctrl+Alt+Shift+Backspace |
+| `takeoverKeys` | `"ctrl-alt-del"` | Cách lấy lại máy: `"ctrl-alt-del"` = chỉ Ctrl + Alt + Del; `"any"` = bấm phím hoặc chuột bất kỳ |
 | `lockOnDisconnect` | `true` | Khóa máy khi ngắt kết nối |
 | `gatherWindows` | `true` | Dồn cửa sổ màn phụ sang màn chính trong lúc remote |
 | `allowWhenLocked` | `true` | Cho remote vào khi máy đang khóa |
 | `failClosed` | `true` | Không che được màn hình thì ngắt remote |
-| `hint` | `""` | Dòng gợi ý dưới ngày: `""` = câu của màn khóa GNOME, `null` = không có |
+| `hint` | `""` | Dòng gợi ý dưới ngày: `""` = câu theo `takeoverKeys` (Ctrl + Alt + Del, hoặc câu của màn khóa GNOME), `null` = không có |
+| `rustdesk` | `true` | Che màn hình cả khi bị remote bằng RustDesk |
+| `remoteInputDevices` | tên bàn phím, chuột ảo của RustDesk 1.5 | Thiết bị input của người remote, không bị chặn. Xem tên thiết bị: `grep Name /proc/bus/input/devices` |
 
 Sửa xong chạy lại `./install.sh` để áp dụng.
 

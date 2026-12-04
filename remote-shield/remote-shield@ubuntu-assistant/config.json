@@ -6,6 +6,8 @@
   "verifyMs": 4000,
   "gatherWindows": true,
   "localTakeover": true,
+  "takeoverKeys": "ctrl-alt-del",
   "hint": "",
-  "allowWhenLocked": true
+  "allowWhenLocked": true,
+  "rustdesk": true
 }

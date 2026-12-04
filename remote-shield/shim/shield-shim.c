@@ -115,12 +115,15 @@ typedef struct libinput_event *(*li_get_event_fn)(struct libinput *);
 #define INPUT_CHECK_MS 50
 #define CODE_MAX 0x300 /* mã phím / nút evdev (KEY_MAX = 0x2ff) */
 #define KEY_BACKSPACE_ 14
+#define KEY_DELETE_ 111
+#define KEY_KPDOT_ 83 /* phím Del ở bàn phím số (khi tắt Num Lock) */
 #define KEY_LEFTCTRL_ 29
 #define KEY_LEFTSHIFT_ 42
 #define KEY_LEFTALT_ 56
 #define KEY_RIGHTSHIFT_ 54
 #define KEY_RIGHTCTRL_ 97
 #define KEY_RIGHTALT_ 100
+#define REMOTE_DEV_MAX 16 /* số tên thiết bị của phần mềm remote tối đa trong $RUN/remote-devices */
 
 static struct {
     pthread_mutex_t lock;
@@ -134,10 +137,15 @@ static struct {
     void *(*ptr_event)(struct libinput_event *);
     uint32_t (*ptr_button)(void *);
     int (*ptr_state)(void *);
-    uint64_t last_check_ms, last_report_ms, presses, dropped;
+    void *(*ev_device)(struct libinput_event *);
+    const char *(*dev_name)(void *);
+    uint64_t last_check_ms, last_report_ms, presses, dropped, remote_passed;
+    char remote[REMOTE_DEV_MAX][128]; /* tên thiết bị của phần mềm remote: không chặn, không tính là người tại máy */
+    int n_remote;
+    struct timespec remote_mtime;     /* mtime của $RUN/remote-devices lần đọc gần nhất */
     uint8_t down[CODE_MAX / 8];      /* đang giữ, Mutter đã thấy lần bấm */
     uint8_t swallowed[CODE_MAX / 8]; /* đang giữ, lần bấm đã bị bỏ */
-    char flag[512], press[512];
+    char flag[512], press[512], remote_file[512];
 } IN = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static uint64_t now_ms(void)
@@ -599,11 +607,13 @@ static void write_status(uint64_t now)
     int n = snprintf(buf, sizeof buf,
                      "pid=%d\nlayout_ok=%d\nwant_blank=%d\nguard=%d\nswap_failed=%d\n"
                      "commits=%llu\nswapped_commits=%llu\nswapped_since_on=%llu\nfails=%llu\nlast_error=%s\n"
-                     "input_hook=%d\ninput_blocking=%d\ninput_dropped=%llu\ninput_presses=%llu\n",
+                     "input_hook=%d\ninput_blocking=%d\ninput_dropped=%llu\ninput_presses=%llu\n"
+                     "input_remote_names=%d\ninput_remote_passed=%llu\ninput_combo_cad=1\n",
                      getpid(), S.layout_ok, S.want, S.guard, S.swap_failed,
                      (unsigned long long)S.total, (unsigned long long)S.swapped,
                      (unsigned long long)S.swapped_since_on, (unsigned long long)S.fails, S.last_err,
-                     IN.ok, IN.blocking, (unsigned long long)IN.dropped, (unsigned long long)IN.presses);
+                     IN.ok, IN.blocking, (unsigned long long)IN.dropped, (unsigned long long)IN.presses,
+                     IN.dev_name ? IN.n_remote : -1, (unsigned long long)IN.remote_passed);
     for (int i = 0; i < MAX_DEVS; i++) {
         struct dev *d = &S.devs[i];
         if (!d->used)
@@ -772,14 +782,17 @@ __attribute__((visibility("default"))) int drmModeAtomicCommit(int fd, struct at
 /* ---------- chặn input thật (libinput) ----------
  *
  * Mutter đọc bàn phím / chuột / touchpad thật qua libinput (trong luồng input riêng). Thiết bị ảo của
- * phiên remote (RDP) đi đường khác (ClutterVirtualInputDevice), không qua libinput.
+ * phiên RDP đi đường khác (ClutterVirtualInputDevice), không qua libinput.
+ * Thiết bị ảo của RustDesk thì khác: RustDesk tạo bàn phím, chuột bằng uinput ở mức kernel, nên chúng đi qua
+ * libinput giống hệt thiết bị thật. Tên các thiết bị này nằm trong $RUN/remote-devices (mỗi dòng một tên, extension
+ * ghi lúc bật); sự kiện từ thiết bị có tên trùng khớp luôn được cho qua và không tính là người tại máy bấm.
  * Không chặn được bằng bộ lọc sự kiện Clutter trong extension: bộ lọc của Mutter được đăng ký trước,
  * giao phím / chuột thẳng cho cửa sổ app rồi dừng, bộ lọc thêm sau chỉ thấy sự kiện rơi vào giao diện shell.
  *
  * Khi có file $RUN/input-block (extension tạo lúc kéo rèm, ghi lại mỗi 2 s):
  *   - bỏ mọi sự kiện phím, chuột, cuộn, cảm ứng, bút, cử chỉ từ thiết bị thật (con trỏ thật cũng đứng yên);
- *   - mỗi lần bấm phím / nút: ghi $RUN/local-press ("<số lần bấm> <1 nếu Ctrl+Alt+Shift+Backspace>")
- *     để extension ngắt remote (localTakeover).
+ *   - mỗi lần bấm phím / nút: ghi $RUN/local-press ("<số lần bấm> <tổ hợp>"; tổ hợp 1 = Ctrl+Alt+Shift+Backspace,
+ *     2 = Ctrl+Alt+Del, 0 = khác) để extension quyết định có ngắt remote không (localTakeover, takeoverKeys).
  * Nhả phím / nút: chỉ bỏ khi lần bấm tương ứng đã bị bỏ, để Mutter không bao giờ thấy phím bị kẹt.
  * File cờ không được ghi lại quá INPUT_STALE_MS (extension chết, JS của gnome-shell treo) -> thôi chặn. */
 
@@ -801,11 +814,17 @@ static void input_init(void)
     IN.ptr_event = (void *(*)(struct libinput_event *))dlsym(RTLD_DEFAULT, "libinput_event_get_pointer_event");
     IN.ptr_button = (uint32_t (*)(void *))dlsym(RTLD_DEFAULT, "libinput_event_pointer_get_button");
     IN.ptr_state = (int (*)(void *))dlsym(RTLD_DEFAULT, "libinput_event_pointer_get_button_state");
+    IN.ev_device = (void *(*)(struct libinput_event *))dlsym(RTLD_DEFAULT, "libinput_event_get_device");
+    IN.dev_name = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "libinput_device_get_name");
+    if (!IN.ev_device)
+        IN.dev_name = NULL; /* thiếu một trong hai hàm: không nhận ra được thiết bị remote nào */
     IN.ok = S.active && IN.flag[0] && IN.real && IN.get_type && IN.destroy && IN.kb_event && IN.kb_key &&
             IN.kb_state && IN.ptr_event && IN.ptr_button && IN.ptr_state;
     if (S.active) {
         logf_(IN.ok ? "chặn input: đã gắn vào libinput của gnome-shell"
                     : "chặn input: thiếu hàm libinput -> không chặn được input thật");
+        if (IN.ok && !IN.dev_name)
+            logf_("chặn input: thiếu libinput_device_get_name -> thiết bị của phần mềm remote (vd. RustDesk) cũng bị chặn");
         S.need_status = 1;
     }
 }
@@ -822,11 +841,59 @@ static int input_flag_fresh(void)
     return age > -2000 && age < INPUT_STALE_MS;
 }
 
+/* Đọc lại danh sách tên thiết bị remote khi file đổi (so mtime). Không có file = danh sách rỗng. */
+static void remote_reload(void)
+{
+    struct stat st;
+    if (stat(IN.remote_file, &st) != 0) {
+        if (IN.n_remote) {
+            IN.n_remote = 0;
+            memset(&IN.remote_mtime, 0, sizeof IN.remote_mtime);
+            logf_("danh sách thiết bị remote: không còn file -> không cho thiết bị nào qua");
+            S.need_status = 1;
+        }
+        return;
+    }
+    if (st.st_mtim.tv_sec == IN.remote_mtime.tv_sec && st.st_mtim.tv_nsec == IN.remote_mtime.tv_nsec)
+        return;
+    IN.remote_mtime = st.st_mtim;
+    IN.n_remote = 0;
+    FILE *f = fopen(IN.remote_file, "re");
+    if (!f)
+        return;
+    char line[256];
+    while (IN.n_remote < REMOTE_DEV_MAX && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0] || strlen(line) >= sizeof IN.remote[0])
+            continue;
+        strcpy(IN.remote[IN.n_remote++], line);
+    }
+    fclose(f);
+    logf_("danh sách thiết bị remote: %d tên", IN.n_remote);
+    S.need_status = 1;
+}
+
+/* 1 = sự kiện đến từ thiết bị của phần mềm remote (tên nằm trong $RUN/remote-devices). */
+static int input_from_remote(struct libinput_event *ev)
+{
+    if (!IN.dev_name || !IN.n_remote)
+        return 0;
+    void *dev = IN.ev_device(ev);
+    const char *name = dev ? IN.dev_name(dev) : NULL;
+    if (!name)
+        return 0;
+    for (int i = 0; i < IN.n_remote; i++)
+        if (strcmp(name, IN.remote[i]) == 0)
+            return 1;
+    return 0;
+}
+
 static void input_update(uint64_t now)
 {
     if (now - IN.last_check_ms < INPUT_CHECK_MS)
         return;
     IN.last_check_ms = now;
+    remote_reload();
     int b = input_flag_fresh();
     if (b == IN.blocking)
         return;
@@ -838,11 +905,23 @@ static void input_update(uint64_t now)
         logf_("TẮT chặn input thật%s", access(IN.flag, F_OK) == 0 ? " (file cờ quá cũ: extension không còn ghi lại)" : "");
 }
 
+/* Tổ hợp phím của lần bấm: 1 = Ctrl+Alt+Shift+Backspace (lối thoát khẩn cấp),
+ * 2 = Ctrl+Alt+Del (Del thường hoặc Del bàn phím số), 0 = phím / nút khác. */
+static int input_combo(uint32_t code)
+{
+    int ctrl = held(KEY_LEFTCTRL_) || held(KEY_RIGHTCTRL_), alt = held(KEY_LEFTALT_) || held(KEY_RIGHTALT_);
+    int shift = held(KEY_LEFTSHIFT_) || held(KEY_RIGHTSHIFT_);
+    if (code == KEY_BACKSPACE_ && ctrl && alt && shift)
+        return 1;
+    if ((code == KEY_DELETE_ || code == KEY_KPDOT_) && ctrl && alt)
+        return 2;
+    return 0;
+}
+
 static void input_report(uint32_t code, uint64_t now)
 {
     IN.presses++;
-    int combo = code == KEY_BACKSPACE_ && (held(KEY_LEFTCTRL_) || held(KEY_RIGHTCTRL_)) &&
-                (held(KEY_LEFTALT_) || held(KEY_RIGHTALT_)) && (held(KEY_LEFTSHIFT_) || held(KEY_RIGHTSHIFT_));
+    int combo = input_combo(code);
     if (!combo && now - IN.last_report_ms < 200)
         return;
     IN.last_report_ms = now;
@@ -861,6 +940,11 @@ static int input_drop(struct libinput_event *ev, uint64_t now)
     int type = IN.get_type(ev);
     if (type < LI_FIRST_INPUT || type > LI_LAST_INPUT)
         return 0;
+    if (input_from_remote(ev)) {
+        if (IN.blocking)
+            IN.remote_passed++;
+        return 0; /* thao tác của người remote: không chặn, không theo dõi phím giữ */
+    }
     int64_t code = -1;
     int pressed = 0;
     if (type == LI_KEYBOARD_KEY) {
@@ -995,6 +1079,7 @@ __attribute__((constructor)) static void shim_init(void)
     snprintf(S.gen, sizeof S.gen, "%s/shield.gen", dir);
     snprintf(IN.flag, sizeof IN.flag, "%s/input-block", dir);
     snprintf(IN.press, sizeof IN.press, "%s/local-press", dir);
+    snprintf(IN.remote_file, sizeof IN.remote_file, "%s/remote-devices", dir);
     unlink(S.flag); /* phiên mới luôn bắt đầu ở trạng thái bình thường */
     unlink(IN.flag);
     if (access(disabled, F_OK) == 0) {
