@@ -127,6 +127,7 @@ Không có giao diện. Người dùng tương tác qua terminal (Bước 1, scr
 | 2026-11-13 | `install-basic.sh` cài một lượt mục đơn giản (một lần mật khẩu); `packages.md` chia Phần A / B; khối lệnh cài Claude chuyển lên README gốc, `initial-setup/README.md` thành trang Claude nhận link; bỏ đề xuất System HUD |
 | 2026-11-13 | Repo đổi tên `ubuntu-assistant` → `ubuntu-setup` (GitHub tự chuyển hướng link cũ); thư mục `ubuntu-setup/` → `initial-setup/`, tài liệu `docs/ubuntu-setup/` → `docs/initial-setup/`; clone mặc định `~/ubuntu-setup`, log `~/.cache/initial-setup/` |
 | 2026-12-04 | #56 sau lần chuyển máy thật: Phần A thêm `wl-clipboard`, `zerotier-one` (kho apt + kiểm fingerprint), VS Code + extension Claude Code, System HUD, Quick Shot. Phần B: B2 thêm `rustdesk-thiet-lap`, `tu-dang-nhap`, ghi chú nâng cấp Remote Shield; B3 thêm `font-windows`; nhóm mới B4 mạng, B5 lập trình, B6 chuyển dữ liệu; B4 cũ thành B7. Thêm `windows.md` (Phần C) |
+| 2026-12-07 | #56 chuyển dữ liệu B6: ghi chú `openvpn-ket-noi` thêm việc đối chiếu `vpn.data` với máy cũ (file `.ovpn` xuất bằng nmcli thiếu `auth`) |
 
 ## 9. Cấu trúc thư mục
 
@@ -196,6 +197,7 @@ Trạng thái (2026-12-04): `install-basic.sh --check` chạy đúng trên máy 
 | Cài Remote Shield mới mà `shieldctl status` vẫn là bản cũ | Shim chỉ nạp vào gnome-shell lúc đăng nhập | Đăng xuất / đăng nhập lại |
 | Cài lại Remote Shield với `--rdp` khi Desktop Sharing đã bật | `--rdp` đặt lại tài khoản RDP | Desktop Sharing đã bật thì chạy `install.sh` không `--rdp` |
 | RustDesk thấy màn đen sau khi người dùng đăng xuất | Tự đăng nhập GDM chỉ chạy lúc khởi động; RustDesk không điều khiển được màn hình đăng nhập GDM trên Wayland | Vào bằng RDP Remote Login (3389) hoặc khởi động lại máy |
+| OpenVPN trên máy mới hết giờ chờ, không có phản hồi TLS, chưa hỏi mật khẩu (file `.ovpn` xuất từ máy cũ, chứng chỉ khớp) | `nmcli connection export` bỏ mất dòng `auth`; máy chủ dùng `auth SHA256` cho tls-auth, máy mới ký HMAC bằng SHA1 mặc định nên máy chủ bỏ gói không báo lỗi | `nmcli connection modify <tên> +vpn.data auth=SHA256`; đối chiếu `nmcli -g vpn.data connection show <tên>` hai máy (máy mới 2026-12-07) |
 | RustDesk / ZeroTier chập chờn khi bật VPN | Kết nối OpenVPN nhận route mặc định, mọi traffic đi qua VPN | `nmcli connection modify <tên> ipv4.never-default yes` (B4 `openvpn-ket-noi`) |
 | Kiểm tra `dich-vu-user` bằng `systemctl --user list-unit-files --state=enabled` luôn đạt | Unit mặc định của hệ thống (pipewire...) cũng ở trạng thái enabled | Kiểm tra file `~/.config/systemd/user/*.service` |
 | `install-basic.sh` dừng ở bước sudo mà không in tổng kết | `sudo -v` hết giờ chờ khi người dùng không ở terminal | Từ 2026-12-04 in TỔNG KẾT với mục `sudo` = `LỖI` rồi `exit 1`; chạy lại và nhập mật khẩu ngay |

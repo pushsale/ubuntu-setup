@@ -10,7 +10,7 @@ Bộ công cụ tự viết để tuỳ biến và vận hành máy Ubuntu 26.04
 | [system-hud/](system-hud/overview.md) | Bảng theo dõi CPU/RAM/GPU/ổ đĩa/mạng/nhiệt độ vẽ trên desktop, dưới mọi cửa sổ (tên cũ: Sci-Fi HUD); bố cục các khối giống bản Windows (mỗi khối một vòng đo); cửa sổ cấu hình mở từ biểu tượng trên thanh trên cùng | đang chạy | 2026-11-18 |
 | [system-hud-windows/](system-hud-windows/overview.md) | Bản Windows của System HUD (C# .NET Framework 4.8, GDI+): theme Orbital, font Noto nhúng sẵn, mỗi khối một vòng tròn (ổ đĩa và mạng hai vòng), cửa sổ trong suốt dưới mọi cửa sổ, tự chạy khi đăng nhập | đang chạy | 2026-11-18 |
 | [quick-shot/](quick-shot/overview.md) | Phím Print: chọn vùng bằng giao diện GNOME rồi vẽ chữ, mũi tên, khung; Copy hoặc Lưu PNG (thay Flameshot) | đang chạy | 2026-11-17 |
-| [initial-setup/](initial-setup/overview.md) | Cài máy Ubuntu mới: script cài một lượt các thứ đơn giản (nhập mật khẩu một lần) + danh sách mục phức tạp để Claude xử lý (remote, mạng, lập trình, chuyển dữ liệu từ máy cũ) + hướng dẫn máy Windows đi cùng; người dùng chỉ dán lệnh cài Claude | đang chạy | 2026-12-04 |
+| [initial-setup/](initial-setup/overview.md) | Cài máy Ubuntu mới: script cài một lượt các thứ đơn giản (nhập mật khẩu một lần) + danh sách mục phức tạp để Claude xử lý (remote, mạng, lập trình, chuyển dữ liệu từ máy cũ) + hướng dẫn máy Windows đi cùng; người dùng chỉ dán lệnh cài Claude | đang chạy | 2026-12-07 |
 
 Mỗi thư mục có `overview.md` (cho người không đọc code) và `system.md` (chi tiết kỹ thuật).
 
