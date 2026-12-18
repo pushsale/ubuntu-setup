@@ -75,6 +75,7 @@ Remote Shield cho phép remote vào máy Ubuntu giống Windows Remote Desktop. 
 | 2026-11-13 | Màn che giống hệt màn khóa; người tại máy bấm là ngắt remote và nhập mật khẩu vào máy |
 | 2026-11-13 | Sửa lỗi máy card Intel không che được màn hình (RDP vào bị ngắt ngay) |
 | 2026-11-13 | Sửa dồn cửa sổ từ màn phụ (trước đó báo đã dồn nhưng cửa sổ Wayland vẫn nằm ở màn phụ); dồn cả cửa sổ mở trong lúc remote |
+| 2026-12-09 | Sau khi bấm Ctrl+Alt+Del tại máy, Remote Shield không nhận kết nối remote nào trong 30 giây để người tại máy kịp gõ mật khẩu (trước đây RustDesk bên kia tự nối lại sau vài giây và khóa máy lần nữa). Thời gian chỉnh được trong cấu hình |
 | 2026-11-19 | Lấy lại máy bằng Ctrl+Alt+Del (như Windows) thay vì bấm phím / chuột bất kỳ; màn che ghi "Press Ctrl + Alt + Del to unlock". Có thể chuyển lại cách cũ bằng cấu hình |
 | 2026-11-19 | Bản 2.1: che màn hình cả khi bị remote bằng RustDesk; người tại máy bấm thì đóng hẳn kết nối RustDesk. Chưa thử với kết nối RustDesk thật |
 | 2026-11-13 | Chặn bàn phím, chuột tại máy ở tầng thấp hơn (trước đó phím tại máy vẫn lọt vào app và bấm tại máy chỉ thỉnh thoảng ngắt được remote); giữ phiên remote khi người remote khóa máy |

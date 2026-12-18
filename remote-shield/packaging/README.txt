@@ -44,6 +44,7 @@ LỆNH HỮU ÍCH
   shieldctl log        log gần nhất
   shieldctl off        tắt màn che bằng tay (gõ mù được nếu màn che bị kẹt)
   Tại máy khi đang có remote: bấm Ctrl + Alt + Del để ngắt remote và nhập mật khẩu
+  (30 giây sau đó không nhận kết nối remote nào, để kịp mở khóa)
 
 AN TOÀN
   Nếu không xác nhận được màn hình thật đã bị che, Remote Shield chủ động ngắt kết nối remote
