@@ -65,7 +65,7 @@ Máy có cài RustDesk (gói .deb) thì kết nối RustDesk vào cũng được
 
 - Remote Shield coi là phiên RustDesk khi RustDesk bắt đầu lấy hình màn hình trong lúc có người đang kết nối RustDesk vào máy. Chia sẻ màn hình khi họp trực tuyến không bị che.
 - Bàn phím, chuột của người remote qua RustDesk vẫn dùng bình thường; chỉ bàn phím, chuột thật tại máy bị chặn.
-- Người tại máy bấm Ctrl + Alt + Del: Remote Shield đóng hẳn kết nối RustDesk (không chỉ tắt hình), rồi khóa máy và hiện ô mật khẩu. RustDesk tự chạy lại sau vài giây để nhận kết nối mới.
+- Người tại máy bấm Ctrl + Alt + Del: Remote Shield đóng hẳn kết nối RustDesk (không chỉ tắt hình), rồi khóa máy và hiện ô mật khẩu. RustDesk tự chạy lại sau vài giây và máy bên kia thường tự nối lại; trong 30 giây đầu (`takeoverCooldownSec`) Remote Shield đóng ngay mọi kết nối nối lại để người tại máy kịp mở khóa.
 - Đã thử với RustDesk 1.5.3. Bản RustDesk khác đặt tên bàn phím, chuột ảo khác thì sửa khoá `remoteInputDevices` (xem Cấu hình).
 - Không muốn che phiên RustDesk: đặt `rustdesk` thành `false`.
 
@@ -108,6 +108,7 @@ File `~/.local/share/gnome-shell/extensions/remote-shield@ubuntu-assistant/confi
 | `blockInput` | `true` | Chặn bàn phím, chuột thật trong lúc remote |
 | `localTakeover` | `true` | Người tại máy lấy lại được máy (ngắt remote). `false`: chỉ Ctrl+Alt+Shift+Backspace |
 | `takeoverKeys` | `"ctrl-alt-del"` | Cách lấy lại máy: `"ctrl-alt-del"` = chỉ Ctrl + Alt + Del; `"any"` = bấm phím hoặc chuột bất kỳ |
+| `takeoverCooldownSec` | `30` | Sau khi lấy lại máy: không nhận kết nối remote mới (RDP, RustDesk) trong chừng này giây để kịp gõ mật khẩu; `0` = không tạm ngưng |
 | `lockOnDisconnect` | `true` | Khóa máy khi ngắt kết nối |
 | `gatherWindows` | `true` | Dồn cửa sổ màn phụ sang màn chính trong lúc remote |
 | `allowWhenLocked` | `true` | Cho remote vào khi máy đang khóa |

@@ -7,6 +7,7 @@
   "gatherWindows": true,
   "localTakeover": true,
   "takeoverKeys": "ctrl-alt-del",
+  "takeoverCooldownSec": 30,
   "hint": "",
   "allowWhenLocked": true,
   "rustdesk": true

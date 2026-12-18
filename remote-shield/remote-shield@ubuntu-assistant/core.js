@@ -5,7 +5,8 @@
 //   - chặn chuột, bàn phím, touchpad thật tại máy (shim bỏ sự kiện ngay từ libinput); chỉ nhận thao tác từ phía remote
 //     (bàn phím, chuột ảo của RustDesk cũng đi qua libinput: shim nhận ra theo tên và cho qua)
 //   - người tại máy bấm Ctrl+Alt+Del (takeoverKeys = 'ctrl-alt-del', mặc định) hoặc bấm phím / chuột bất kỳ
-//     (takeoverKeys = 'any') -> ngắt remote, khóa máy, hiện ô nhập mật khẩu (localTakeover)
+//     (takeoverKeys = 'any') -> ngắt remote, khóa máy, hiện ô nhập mật khẩu (localTakeover); sau đó từ chối
+//     kết nối remote mới trong takeoverCooldownSec giây để người tại máy kịp mở khóa (phía remote tự nối lại)
 // Khi phiên remote kết thúc: mở lại input, khóa máy, rồi mới trả lại màn hình.
 // Không che được màn hình (shim chưa nạp / driver từ chối) -> ngắt phiên remote và khóa máy (failClosed).
 //
@@ -45,6 +46,9 @@ const DEFAULTS = {
     // Cách lấy lại máy khi localTakeover bật: 'ctrl-alt-del' = chỉ tổ hợp Ctrl+Alt+Del (phím khác, chuột bị bỏ qua);
     // 'any' = bấm phím / nút chuột bất kỳ. Shim bản cũ chưa báo được Ctrl+Alt+Del thì tạm dùng 'any'.
     takeoverKeys: 'ctrl-alt-del',
+    // Sau khi người tại máy lấy lại máy: từ chối mọi kết nối remote mới trong chừng này giây (RustDesk / RDP phía
+    // bên kia tự nối lại sau 2–5 s, kéo rèm lại và chặn luôn bàn phím đang gõ mật khẩu). 0 = không tạm ngưng.
+    takeoverCooldownSec: 30,
     // '' = câu gợi ý theo cách lấy lại máy: "Press Ctrl + Alt + Del to unlock" (ctrl-alt-del), hoặc đúng câu của
     // màn khóa GNOME "Click or press a key to unlock" (any); dịch theo ngôn ngữ hệ thống. null = không có dòng gợi ý
     hint: '',
@@ -58,6 +62,8 @@ const DEFAULTS = {
 // Phiên ScreenCast của RustDesk và tiến trình này bắt đầu gần như cùng lúc: chờ tối đa RUSTDESK_WAIT_MS.
 const RUSTDESK_WAIT_MS = 3000;
 const RUSTDESK_POLL_MS = 250;
+// Trong lúc tạm ngưng nhận remote: kiểm tra kết nối RustDesk mới mỗi giây
+const COOLDOWN_POLL_MS = 1000;
 
 const RUN_DIR = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'remote-shield']);
 const FLAG = GLib.build_filenamev([RUN_DIR, 'blank']);
@@ -206,6 +212,8 @@ export class ShieldCore {
                 this._onLocalPress();
         });
         log('đã bật');
+        // Người tại máy vừa lấy lại máy (lock() trong _disengage làm GNOME tắt rồi bật lại extension): tạm ngưng tiếp
+        this._armCooldown();
         // Đang có phiên remote mà GNOME tắt rồi bật lại extension (xem disable()): theo dõi tiếp, kéo rèm lại.
         const carried = this._carry.handles;
         this._carry.handles = null;
@@ -444,10 +452,72 @@ export class ShieldCore {
         this._takingOver = true;
         log('người tại máy yêu cầu dừng remote');
         this._promptAfterLock = true;
+        this._startCooldown(); // trước _disengage: lock() trong đó có thể làm GNOME tắt/bật lại extension
         this._stopRemote();
         if (this._engaged)
             this._disengage(true);
         this._takingOver = false;
+    }
+
+    // ---------- tạm ngưng nhận remote sau khi người tại máy lấy lại máy ----------
+    // Sau Ctrl+Alt+Del, phía remote tự nối lại: service RustDesk chạy lại `rustdesk --server` sau ~2 s và máy bên kia
+    // nối lại ngay (log 2026-12-09: kéo rèm lại sau 2–5 s, 4 lần liên tiếp); client RDP cũng có thể tự nối lại.
+    // Mỗi lần nối lại là kéo rèm + chặn bàn phím, người tại máy không gõ được mật khẩu. Trong takeoverCooldownSec giây:
+    // mọi phiên remote mới bị dừng ngay (_track), kết nối RustDesk mới bị đóng ngay khi thấy `rustdesk --cm`.
+    // Mốc hết hạn nằm trong _carry để sống qua lần GNOME tắt/bật lại extension khi khóa máy.
+
+    _cooldownLeftMs() {
+        const until = this._carry.cooldownUntil ?? 0;
+        return Math.max(0, Math.ceil((until - GLib.get_monotonic_time()) / 1000));
+    }
+
+    _startCooldown() {
+        const sec = Number(this._cfg.takeoverCooldownSec) || 0;
+        if (sec <= 0)
+            return;
+        this._carry.cooldownUntil = GLib.get_monotonic_time() + sec * GLib.USEC_PER_SEC;
+        log(`tạm ngưng nhận kết nối remote trong ${sec} s để người tại máy mở khóa`);
+        this._armCooldown();
+    }
+
+    _armCooldown() {
+        this._cancel(this._cooldownId);
+        this._cooldownId = 0;
+        if (this._cooldownLeftMs() <= 0)
+            return;
+        const tick = () => {
+            this._cooldownId = 0;
+            const left = this._cooldownLeftMs();
+            if (left <= 0) {
+                this._carry.cooldownUntil = 0;
+                log('hết thời gian tạm ngưng: nhận kết nối remote trở lại');
+                return GLib.SOURCE_REMOVE;
+            }
+            if (this._cfg.rustdesk && rustDeskProcs().some(p => p.args.includes('--cm'))) {
+                log('đang tạm ngưng nhận remote: đóng kết nối RustDesk vừa nối lại');
+                this._closeRustDesk();
+            }
+            this._cooldownId = this._timeout(Math.min(COOLDOWN_POLL_MS, this._cooldownLeftMs() || 1), tick);
+            return GLib.SOURCE_REMOVE;
+        };
+        this._cooldownId = this._timeout(Math.min(COOLDOWN_POLL_MS, this._cooldownLeftMs()), tick);
+    }
+
+    // Phiên remote tới trong lúc tạm ngưng: dừng, không kéo rèm. Dừng ở lượt main loop sau, không dừng ngay trong
+    // tín hiệu 'new-handle' của Mutter.
+    _refuseRemote(handle, rustdesk) {
+        log(`đang tạm ngưng nhận remote (còn ${Math.ceil(this._cooldownLeftMs() / 1000)} s): ` +
+            `dừng phiên remote${rustdesk ? ' RustDesk' : ''} vừa kết nối`);
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            try {
+                handle.stop();
+            } catch (e) {
+                log(`không dừng được phiên remote: ${e.message}`);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+        if (rustdesk)
+            this._closeRustDesk();
     }
 
     // ---------- cho remote khi màn hình khóa ----------
@@ -575,6 +645,10 @@ export class ShieldCore {
     }
 
     _track(handle, rustdesk = false) {
+        if (this._cooldownLeftMs() > 0) {
+            this._refuseRemote(handle, rustdesk);
+            return;
+        }
         const id = handle.connect('stopped', () => {
             handle.disconnect(id);
             this._handles?.delete(handle);
